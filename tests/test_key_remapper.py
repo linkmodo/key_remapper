@@ -1166,6 +1166,229 @@ class NumpadShiftTests(unittest.TestCase):
         self.assertTrue(plain.has_work())
 
 
+class FakeLayout:
+    """
+    A keyboard layout that answers like Windows' VkKeyScanEx / MapVirtualKeyEx.
+
+    ``keys`` is what each punctuation key types unshifted; ``chars`` maps a
+    character to (virtual key, shift state) - 1 Shift, 6 AltGr. The tables
+    below were read from the real Windows layouts.
+    """
+
+    def __init__(self, keys, chars):
+        self.keys = keys
+        self.chars = dict(chars)
+        for vk, char in keys.items():
+            self.chars.setdefault(char, (vk, 0))
+
+    def char_to_key(self, char):
+        return self.chars.get(char)
+
+    def key_to_char(self, vk):
+        return self.keys.get(vk)
+
+
+US_LAYOUT = FakeLayout(
+    keys={0xBA: ';', 0xBB: '=', 0xBC: ',', 0xBD: '-', 0xBE: '.', 0xBF: '/', 0xC0: '`',
+          0xDB: '[', 0xDC: '\\', 0xDD: ']', 0xDE: "'", 0xE2: '\\'},
+    # VkKeyScan finds \ on 0xDC first, so the ISO key never claims it
+    chars={'\\': (0xDC, 0), '<': (0xBC, 1), '>': (0xBE, 1), '+': (0xBB, 1),
+           '@': (0x32, 1), '?': (0xBF, 1)},
+)
+
+SPANISH_LAYOUT = FakeLayout(
+    keys={0xBA: '`', 0xBB: '+', 0xBC: ',', 0xBD: '-', 0xBE: '.', 0xBF: 'ç', 0xC0: 'ñ',
+          0xDB: "'", 0xDC: 'º', 0xDD: '¡', 0xDE: '´', 0xE2: '<'},
+    chars={'/': (0x37, 1), ';': (0xBC, 1), '>': (0xE2, 1), '?': (0xDB, 1), '=': (0x30, 1),
+           '@': (0x32, 6), '€': (0x35, 6), '[': (0xBA, 6), ']': (0xBB, 6), '\\': (0xDC, 6)},
+)
+
+SHIFT, CTRL, ALT = (int(kr.VirtualKey.VK_SHIFT), int(kr.VirtualKey.VK_CONTROL),
+                    int(kr.VirtualKey.VK_MENU))
+OEM_PLUS, OEM_2, OEM_3, OEM_102 = 0xBB, 0xBF, 0xC0, 0xE2
+
+
+class LayoutTestCase(unittest.TestCase):
+    layout = US_LAYOUT
+
+    def setUp(self):
+        self.original_layout = kr.keyboard_layout
+        kr.keyboard_layout = self.layout
+        self.remapper = FakeRemapper()
+
+    def tearDown(self):
+        kr.keyboard_layout = self.original_layout
+
+    def parse(self, text):
+        return self.remapper.parse_key_string(text)
+
+
+class EnglishLayoutTests(LayoutTestCase):
+    """International support must not change anything on a US keyboard."""
+
+    CLASSIC = [';', '=', ',', '-', '.', '/', '`', '[', '\\', ']', "'"]
+
+    def test_typed_punctuation_means_what_it_always_did(self):
+        for char in self.CLASSIC:
+            with self.subTest(char=char):
+                self.assertEqual(kr.from_typed(char), char)
+                self.assertEqual(kr.from_typed(f'ctrl+{char}'), f'ctrl+{char}')
+
+    def test_keys_are_named_and_shown_as_before(self):
+        for vk in kr.OEM_KEY_NAMES:
+            with self.subTest(vk=hex(vk)):
+                self.assertEqual(kr.layout_key_name(vk), kr.vk_name(vk))
+                self.assertEqual(kr.key_label(kr.vk_name(vk).upper()), kr.vk_name(vk).upper())
+
+    def test_stored_names_keep_their_old_spelling(self):
+        """Configs written by earlier versions and this one must look the same."""
+        self.assertEqual(kr.vk_name(OEM_2), '/')
+        self.assertEqual(kr.vk_name(OEM_3), '`')
+        self.assertEqual(kr.vk_name(OEM_PLUS), '=')
+
+    def test_reference_shows_no_extra_characters(self):
+        keys = [k for g in kr.key_reference() for k in g['keys']]
+        self.assertEqual([k['name'] for k in keys if k['typed']], [])
+
+    def test_shifted_symbols_become_the_shifted_key(self):
+        self.assertEqual(kr.from_typed('<'), 'shift+,')
+        self.assertEqual(self.parse('<'), (SHIFT, 0xBC))
+        self.assertEqual(kr.from_typed('ctrl++'), 'ctrl+shift+=')
+
+    def test_letters_and_digits_never_consult_the_layout(self):
+        self.assertEqual(kr.from_typed('ctrl+a'), 'ctrl+a')
+        self.assertEqual(kr.from_typed('shift+7'), 'shift+7')
+
+
+class SpanishLayoutTests(LayoutTestCase):
+    """The keys a Spanish keyboard has, written the way its owner would."""
+
+    layout = SPANISH_LAYOUT
+
+    def test_n_tilde_is_a_key(self):
+        self.assertEqual(self.parse('ñ'), (OEM_3,))
+        self.assertEqual(self.parse('Ñ'), (OEM_3,))
+        self.assertEqual(self.parse('ctrl+ñ'), (CTRL, OEM_3))
+
+    def test_less_than_is_the_key_beside_left_shift(self):
+        self.assertEqual(self.parse('<'), (OEM_102,))
+        self.assertEqual(self.parse('oem102'), (OEM_102,))
+
+    def test_greater_than_is_shift_and_that_key(self):
+        self.assertEqual(self.parse('>'), (SHIFT, OEM_102))
+        self.assertEqual(kr.from_typed('>'), 'shift+<')
+
+    def test_shift_is_not_pressed_twice(self):
+        self.assertEqual(self.parse('shift+>'), (SHIFT, OEM_102))
+        self.assertEqual(self.parse('lshift+>'), (LSHIFT, OEM_102))
+        self.assertEqual(kr.from_typed('lshift+>'), 'lshift+<')
+
+    def test_every_spanish_punctuation_key_parses(self):
+        for char, vk in [('ç', OEM_2), ('º', 0xDC), ('¡', 0xDD), ('´', 0xDE), ('+', OEM_PLUS)]:
+            with self.subTest(char=char):
+                self.assertEqual(self.parse(char), (vk,))
+
+    def test_plus_works_as_a_key_after_a_modifier(self):
+        self.assertEqual(self.parse('ctrl++'), (CTRL, OEM_PLUS))
+        self.assertEqual(self.parse('+'), (OEM_PLUS,))
+
+    def test_typed_slash_means_the_key_that_types_slash(self):
+        self.assertEqual(kr.from_typed('/'), 'shift+7')
+        self.assertEqual(kr.from_typed('ctrl+/'), 'ctrl+shift+7')
+
+    def test_altgr_symbols_become_ctrl_alt(self):
+        self.assertEqual(kr.from_typed('@'), 'ctrl+alt+2')
+        self.assertEqual(self.parse(kr.from_typed('€')), (CTRL, ALT, 0x35))
+
+    def test_keys_are_shown_as_printed_on_the_keyboard(self):
+        self.assertEqual(kr.layout_key_name(OEM_3), 'ñ')
+        self.assertEqual(kr.layout_key_name(OEM_102), '<')
+        self.assertEqual(kr.key_label('CTRL+`'), 'CTRL+Ñ')
+        self.assertEqual(kr.key_label('OEM102'), '<')
+        self.assertEqual(kr.key_label('CTRL+='), 'CTRL++')
+
+    def test_plus_key_mid_combination_keeps_its_name(self):
+        written = kr.layout_key_string((OEM_PLUS, KEY_A))
+        self.assertEqual(written, 'oemplus+a')
+        self.assertEqual(self.parse(written), (OEM_PLUS, KEY_A))
+
+    def test_a_character_that_would_mean_another_key_is_not_used_as_a_name(self):
+        """0xBA types ` here, but "`" is the name of the ñ key - so it is oem1."""
+        self.assertEqual(kr.layout_key_name(0xBA), 'oem1')
+        self.assertEqual(kr.layout_key_name(0xDB), 'oem4')
+
+    def test_what_is_shown_saves_back_as_the_same_key(self):
+        """An edit dialog prefilled with key_label must not move the rule."""
+        for vk in kr.OEM_KEY_NAMES:
+            with self.subTest(vk=hex(vk)):
+                shown = kr.key_label(kr.vk_name(vk).upper())
+                self.assertEqual(self.parse(kr.from_typed(shown)), (vk,))
+
+    def test_converted_text_means_the_key_that_was_typed(self):
+        """from_typed's output is parsed as stored names - it must not drift."""
+        for char in ['`', "'", '´', '<', '+', '-', '.', ',']:
+            with self.subTest(char=char):
+                self.assertEqual(self.parse(kr.from_typed(char)),
+                                 (SPANISH_LAYOUT.chars[char][0],))
+
+    def test_rules_are_stored_as_fixed_keys(self):
+        """A saved rule must not change meaning when the layout does."""
+        self.remapper.add_mapping(kr.from_typed('ñ'), 'escape')
+        self.remapper.block_key(kr.from_typed('<'))
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        self.remapper.save_config(path)
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['mappings'][0]['source'], '`')
+        self.assertEqual(saved['blocked_keys'][0]['key'], 'OEM102')
+
+        kr.keyboard_layout = US_LAYOUT
+        reloaded = FakeRemapper()
+        self.assertTrue(reloaded.load_config(path))
+        self.assertTrue(reloaded.down(OEM_3))
+        self.assertEqual(reloaded.sent, [(ESC, 'down')])
+        self.assertTrue(reloaded.down(OEM_102))
+
+    def test_the_hook_remaps_the_spanish_keys(self):
+        self.remapper.add_mapping(kr.from_typed('<'), 'escape')
+        self.remapper.add_mapping(kr.from_typed('ñ'), kr.from_typed('>'))
+        self.assertTrue(self.remapper.down(OEM_102))
+        self.assertEqual(self.remapper.sent, [(ESC, 'down')])
+        self.remapper.sent.clear()
+        self.assertTrue(self.remapper.down(OEM_3))
+        self.assertEqual(self.remapper.sent, [(SHIFT, 'down'), (OEM_102, 'down')])
+
+    def test_reference_shows_what_each_key_types(self):
+        keys = {k['name']: k for g in kr.key_reference() for k in g['keys']}
+        self.assertEqual(keys['grave']['typed'], 'ñ')
+        self.assertEqual(keys['slash']['typed'], 'ç')
+        self.assertEqual(keys['oem102']['typed'], '')   # its label already says <
+
+    def test_conflicts_are_described_as_the_keyboard_shows_them(self):
+        self.remapper.block_key(kr.from_typed('ñ'))
+        self.assertIn('Ñ', self.remapper.find_conflict('ñ'))
+
+    def test_a_character_on_no_layout_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.parse('ж')
+        self.assertEqual(kr.from_typed('ж'), 'ж')     # left for the parser to refuse
+
+
+class NoLayoutTests(LayoutTestCase):
+    """If Windows cannot be asked, every named key still works."""
+
+    layout = FakeLayout(keys={}, chars={})
+
+    def test_names_still_parse(self):
+        self.assertEqual(self.parse('ctrl+/'), (CTRL, OEM_2))
+        self.assertEqual(self.parse('oem102'), (OEM_102,))
+        self.assertEqual(kr.from_typed('ctrl+/'), 'ctrl+/')
+
+    def test_keys_fall_back_to_their_usual_names(self):
+        for vk in kr.OEM_KEY_NAMES:
+            with self.subTest(vk=hex(vk)):
+                self.assertEqual(kr.layout_key_name(vk), kr.vk_name(vk))
+
+
 class TestIsolationTests(unittest.TestCase):
 
     def test_tests_never_touch_the_real_settings_folder(self):

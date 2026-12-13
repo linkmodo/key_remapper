@@ -20,7 +20,7 @@ Easily visualize all available mapping options:
 Ignore keyboard layout to map special characters to modifier keys:
 <br><img width="375" height="530" alt="Screenshot 2026-09-21 185914" src="https://github.com/user-attachments/assets/ba9d31f5-8f9a-45db-bc74-fb94d2584b7a" />
 
-**Version 2.7** | Built by Li Fan, 2026
+**Version 2.8** | Built by Li Fan, 2026
 
 📥 **Download**: Grab `KeyRemapper.exe` from the
 [latest release](https://github.com/linkmodo/key_remapper/releases/latest) — a single file, no
@@ -30,6 +30,17 @@ Runs as a normal user. Administrator rights are only needed if you want it to af
 windows that themselves run elevated (some games, Task Manager, etc.).
 
 > *Created out of frustration at being unable to disable or remap keys within a particular game.*
+
+## ✨ What's New in Version 2.8
+
+- **Spanish and other non-US keyboards** — type `ñ`, `<`, `ç`, `º`, `¡` or `+` straight into any
+  key field and it becomes the key that types it on *your* keyboard layout. The extra key
+  beside Left Shift (`< >` on Spanish, German and French keyboards) has a name at last:
+  `oem102`. See [Non-US keyboards](#-non-us-keyboards-spanish-german-french-uk)
+- **Keys are shown as your keyboard prints them** — on a Spanish layout the rule lists,
+  🎯 Detect and the key picker say `Ñ` where they used to say `` ` ``. Nothing changes on a
+  US keyboard, and saved setups keep working unchanged
+- **221 unit tests**, up from 195
 
 ## ✨ What's New in Version 2.7
 
@@ -261,6 +272,7 @@ Fair. You have three options, in order of paranoia:
 
    | Release | SHA-256 |
    |---------|---------|
+   | v2.8.0 | `b43f2324621f8e81c6309742bc2055d8e571bb3bcc18e3f63bae6be6b198171b` |
    | v2.7.0 | `774a49218da6fd4ed99a914426f027c2476fbb0f087ec8ca99f717263951be31` |
    | v2.6.0 | `e0daa4a3baf758e2f374a8922347d546557b2b4046cd4d0e361f9a94f5f577ea` |
    | v2.5.1 | `32f4f100586954ee5db25c2165b7d7b380eb7a9ce799d9f1f89061524287bf1e` |
@@ -456,6 +468,44 @@ Keyboards send codes this app has no friendly name for, especially under Fn. �
 writes those as `vk0x5D` (or `vk93` — decimal works too) and they can be used anywhere a
 key name can. Nothing your keyboard sends is off-limits.
 
+### 🌍 Non-US keyboards (Spanish, German, French, UK…)
+
+Key names like `slash` and `grave` are **positions**, named after what those keys print on a US
+keyboard. On other layouts the same positions print different things: the key a US keyboard
+calls `` ` `` is the **ñ** key on a Spanish one. Spanish keyboards, like every ISO keyboard, also
+have a key that US keyboards lack: **`< >`, beside Left Shift**.
+
+You don't need to know any of that. **Type the character you see on your keyboard**, and Key
+Remapper asks Windows which key types it in your current layout:
+
+| You type (Spanish layout) | Becomes | Meaning |
+|---------------------------|---------|---------|
+| `ñ` | the ñ key | |
+| `<` | the `< >` key | also available by name as `oem102` |
+| `>` | `shift+<` | the key, with Shift |
+| `/` | `shift+7` | where `/` lives on a Spanish keyboard |
+| `@` | `ctrl+alt+2` | AltGr+2 — Windows treats Ctrl+Alt as AltGr |
+| `ctrl++` | Ctrl and the `+ *` key | `+` after a modifier is the plus key |
+
+🎯 **Detect** works too, and records the key under the name your keyboard prints on it.
+
+How it behaves:
+
+- **Rules are saved as key positions**, exactly as before. Switching layouts later never changes
+  which physical key a rule is on.
+- **Lists show your layout's characters** — a rule on the ñ key reads `Ñ`, not `` ` ``.
+- **On a US layout nothing changes.** Every character there already meant the key it lands on.
+- **Letters and digits always mean their key**, never a shifted character. On a French keyboard,
+  `1` is the 1 key, not Shift+&.
+- **⌨ Show Keys** puts what each punctuation key types next to its name (`grave ñ`), and the
+  search box finds keys by character.
+- A symbol that needs AltGr (`@`, `€`, `[`) becomes Ctrl+Alt and that key. That works for
+  remapping and sending keys, but for typing a character in any layout, *Type text* is still
+  the right tool.
+- A few keys have no unambiguous character, such as the dead accent key `` ` `` on Spanish
+  keyboards. Those are shown by their Windows names, `oem1`–`oem8` and `oem102`, which work
+  anywhere a key name does.
+
 ### 🎮 Numpad + Shift in games
 
 **The problem.** With NumLock on, Windows turns Shift+Numpad into navigation keys —
@@ -645,6 +695,8 @@ click **⌨** beside any key field to pick names from a searchable list.
 | Mouse | `mouse3` / `middleclick`, `mouse4`, `mouse5` — as a source or a target |
 | Mouse (target only) | `leftclick` / `mouse1`, `rightclick` / `mouse2` — can be sent, never remapped away |
 | Punctuation | `semicolon`, `comma`, `period`, `slash`, `backslash`, `quote`, `grave`, `lbracket`, `rbracket` |
+| Non-US keys | `oem102` (the `< >` key beside Left Shift), `oem8`; `oem1`–`oem7`, `oemplus`, `oemcomma`, `oemminus`, `oemperiod` as layout-neutral names for the punctuation keys |
+| Typed symbols | `ñ`, `<`, `ç`, `+`, … — the key that types it on your layout ([details](#-non-us-keyboards-spanish-german-french-uk)) |
 
 Modifiers are matched by family: a mapping written as `ctrl+a` fires for either Ctrl key.
 Left/right distinctions still work when the modifier is the key being remapped (e.g. `ralt` → `ctrl`).
@@ -754,11 +806,12 @@ Older config files load unchanged — missing fields and sections fall back to d
 python -m unittest discover -s tests
 ```
 
-195 tests drive the rule engine directly(no real hooks, no keyboard input needed), covering
+221 tests drive the rule engine directly (no real hooks, no keyboard input needed), covering
 remaps, blocks, per-app scoping, dual-role keys, the pause hotkey, the Copilot chord, the mouse
 hook, app-launching mappings, layout-independent text (including the exact `SendInput`
 events it produces), raw key codes, the key reference, Shift+Numpad correction (replaying event sequences
-recorded from Windows), blocks-only mode, mouse-button targets, the single-instance guard and config
+recorded from Windows), blocks-only mode, mouse-button targets, the single-instance guard, keyboard layouts (US and Spanish,
+from tables read off Windows) and config
 round-tripping — including that configs written by earlier versions still load.
 
 ## Troubleshooting

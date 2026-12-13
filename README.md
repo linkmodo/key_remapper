@@ -1,26 +1,35 @@
-# Windows Key Remapper
+# Key Remapper for Windows 11 and 10
 
-A free, robust keyboard key remapping tool for Windows 11 (also works on Windows 10).
+**A free, open-source keyboard remapper and key blocker for Windows 11 and Windows 10.** Remap
+any key to another key or shortcut, block keys in games, remap or disable the Copilot key, launch
+apps from a key, and give keys different jobs in different apps, such as Blender, Photoshop, Clip
+Studio Paint, Krita or a game. Works with Spanish, German, French, UK and other non-US keyboard
+layouts. One portable `.exe`, no install and no admin rights needed.
 
-Easily customize and remap keys with dual purpose key-press separated by delayed release:
-<br><img width="584" height="506" alt="Screenshot 2026-09-22 092739" src="https://github.com/user-attachments/assets/7ae9b9cc-cdc3-4032-87db-f1825fc8ea77" />
+**Jump to:** [Download](#installation) · [Copilot key](#-copilot-key) ·
+[Non-US keyboards](#-non-us-keyboards-spanish-german-french-uk) ·
+[Type text and Blender](#-type-text-layout-independent) · [Per-app shortcuts](#per-app-profiles) ·
+[Troubleshooting](#troubleshooting)
+
+Remap keys, including dual-role keys that do one thing when tapped and another when held:
+<br><img width="584" height="506" alt="Key Remapper key mappings tab: remap keys and shortcuts on Windows 11" src="https://github.com/user-attachments/assets/7ae9b9cc-cdc3-4032-87db-f1825fc8ea77" />
 
 Block keys to prevent unintentional keypress:
-<br><img width="583" height="510" alt="Screenshot 2026-09-22 092848" src="https://github.com/user-attachments/assets/0a21861c-d65a-4594-9f82-c0a541bbb47b" />
+<br><img width="583" height="510" alt="Key Remapper blocked keys tab: disable keys on Windows" src="https://github.com/user-attachments/assets/0a21861c-d65a-4594-9f82-c0a541bbb47b" />
 
 Complete Co-Pilot Key Remapping & Customization (Or disable forever):
-<br><img width="586" height="551" alt="Screenshot 2026-09-22 092901" src="https://github.com/user-attachments/assets/02cc619d-99ea-4217-bd30-53a4976926b7" />
+<br><img width="586" height="551" alt="Key Remapper Copilot key tab: remap or disable the Copilot key" src="https://github.com/user-attachments/assets/02cc619d-99ea-4217-bd30-53a4976926b7" />
 
 Option to auto-start at launch for uninterruped remapping and key blocking:
-<br><img width="582" height="635" alt="Screenshot 2026-09-22 092916" src="https://github.com/user-attachments/assets/81ecb5f4-b0b5-4928-8afc-354fe5a88873" />
+<br><img width="582" height="635" alt="Key Remapper settings: start with Windows, pause hotkey and typing options" src="https://github.com/user-attachments/assets/81ecb5f4-b0b5-4928-8afc-354fe5a88873" />
 
 Easily visualize all available mapping options:
-<br><img width="480" height="682" alt="Screenshot 2026-09-22 092809" src="https://github.com/user-attachments/assets/3179efcf-df99-4eb7-9d1e-56607e0335d5" />
+<br><img width="480" height="682" alt="Key Remapper key reference listing every key name by category" src="https://github.com/user-attachments/assets/3179efcf-df99-4eb7-9d1e-56607e0335d5" />
 
 Ignore keyboard layout to map special characters to modifier keys:
-<br><img width="375" height="530" alt="Screenshot 2026-09-21 185914" src="https://github.com/user-attachments/assets/ba9d31f5-8f9a-45db-bc74-fb94d2584b7a" />
+<br><img width="375" height="530" alt="Type text rule that types the same character in every keyboard layout" src="https://github.com/user-attachments/assets/ba9d31f5-8f9a-45db-bc74-fb94d2584b7a" />
 
-**Version 2.8** | Built by Li Fan, 2026
+**Version 2.9** | Built by Li Fan, 2026
 
 📥 **Download**: Grab `KeyRemapper.exe` from the
 [latest release](https://github.com/linkmodo/key_remapper/releases/latest) — a single file, no
@@ -30,6 +39,24 @@ Runs as a normal user. Administrator rights are only needed if you want it to af
 windows that themselves run elevated (some games, Task Manager, etc.).
 
 > *Created out of frustration at being unable to disable or remap keys within a particular game.*
+
+## ✨ What's New in Version 2.9
+
+- **One rule for several apps** — type `blender.exe, krita.exe` in *Only in these apps* and the
+  rule works in both. Existing single-app rules are unchanged.
+  See [Per-app profiles](#per-app-profiles)
+- **Type text works in Blender** — tick *Send as key presses* on a Type text rule and it presses
+  the keys that type each character, instead of sending characters that Blender ignores.
+  See [Type text does nothing in Blender](#type-text-does-nothing-in-blender-or-a-game)
+- **Delay between sent keys** — a Settings option for programs that miss keys sent all at once.
+  Off by default. See [A mapping works everywhere except one program](#a-mapping-works-everywhere-except-one-program)
+- **Modifiers you hold stay held** — hold Ctrl+Shift, tap a key whose rule sends
+  `ctrl+shift+z`, and Ctrl+Shift are still down for the next key you press. Before, releasing the
+  rule released them too, so the next key arrived without them
+- **Fixed: 🎯 Detect added `alt+` to every key** when NumLock was on and a key was pressed
+  without clicking *Start capturing* first. Windows reports NumLock in the same bit some systems
+  use for Alt, and that bit was read as Alt
+- **262 unit tests**, up from 221
 
 ## ✨ What's New in Version 2.8
 
@@ -176,14 +203,24 @@ windows that themselves run elevated (some games, Task Manager, etc.).
 ## Features
 
 - **Modern GUI**: Clean, dark-themed interface built with customtkinter
-- **Gaming Compatible**: Uses low-level Windows hooks (`SetWindowsHookEx`) that work with most games and applications
+- **Works in games and creative apps**: Uses low-level Windows hooks (`SetWindowsHookEx`) that work with most games and
+  applications, including Blender, Photoshop, Clip Studio Paint and Krita
+- **Non-US Keyboard Layouts**: Type `ñ`, `<`, `ç` or `º` into a key field and it becomes the right key on Spanish,
+  German, French, UK and other layouts
 - **Key Combinations**: Remap single keys to key combinations (e.g., `F1` → `Ctrl+S`, `F2` → `Ctrl+Shift+S`)
 - **Launch Apps and Websites**: Point a key at Calculator, any `.exe`, a Store app or a URL
 - **Layout-Independent Text**: Type characters or whole strings that come out the same in every keyboard layout
+- **Text as Key Presses**: Type text in Blender and games, which ignore typed characters, by pressing the
+  keys that type it on your layout (accents included)
 - **Multimedia Keys**: Mute, volume, play/pause, track skip and the browser keys, from a picker
 - **Key Blocking**: Completely disable specific keys to prevent accidental presses during gaming (e.g., block `/` key)
 - **Copilot Key Control**: Detect and repurpose the dedicated Copilot key found on 2024+ laptops
-- **Per-App Profiles**: Limit any rule to a single executable
+- **Per-App Shortcuts**: Limit any rule to one app or share it across several (`blender.exe, krita.exe`)
+- **Delay Between Sent Keys**: An optional pause for programs that miss keys sent all at once
+- **Held Modifiers Stay Held**: Hold Ctrl+Shift and tap a mapped key repeatedly; the modifiers stay down
+- **Key as Mouse Button**: Make a key click, right-click or press a side button, with dragging
+- **Blocked Keys Only Mode**: Use the app purely as a key blocker without deleting your mappings
+- **Select Several Rules**: Remove or toggle many mappings at once
 - **Dual-Role Keys**: One key that taps one thing and holds another
 - **Pause Hotkey**: Suspend everything without stopping the remapper
 - **Mouse Side Buttons**: `mouse3`/`mouse4`/`mouse5` as remap sources
@@ -427,9 +464,14 @@ Things to know:
 - **Shift does not change typed text** — it is a literal character, not a key. Give the
   shifted character its own rule, as with `shift+rctrl` above.
 - **Holding the key repeats the text**, the same as holding a normal key.
-- **Games that read raw keyboard input won't see it.** Typed characters arrive as text
-  (`WM_CHAR`), not as key presses. This is a typing feature, not a gaming one — use
-  *Send other key(s)* for games.
+- **Programs that read raw key presses won't see it** — Blender and many games. Typed
+  characters arrive as text (`WM_CHAR`), not as key presses. For those, tick **Send as key
+  presses** on the rule: each character is then typed by pressing the key (plus Shift or AltGr)
+  that produces it on your keyboard layout. That gives up layout independence, which is why it
+  is per rule and off by default. Accented letters go through your layout's dead keys (`é` is
+  typed as `´` then `e` on a Spanish keyboard). Characters your layout has no way to type are
+  still sent as characters. Modifiers you are holding are let go while the text is typed (a held
+  Ctrl would turn letters into shortcuts) and pressed again afterwards.
 - **Settings → Typing text** pauses every text rule at once. The keys go back to normal,
   the rules are kept, and the list marks them *(off)* until you switch it back on.
 
@@ -607,10 +649,17 @@ The pause hotkey and the Gaming numpad option are unaffected — neither replace
 
 ### Per-app profiles
 
-Leave **Only in this app** empty and a rule applies everywhere. Fill in an executable name
+Leave **Only in these apps** empty and a rule applies everywhere. Fill in an executable name
 (`game.exe` — a full path is fine, it gets reduced to the file name) and the rule only fires
 while that window has focus. An app-specific rule beats a global one for the same key, so you
 can have a global default and a per-game override.
+
+**Several apps can share one rule.** Separate them with commas: `blender.exe, krita.exe,
+photoshop.exe`. The order doesn't matter, and the list column shows `blender.exe +2`.
+
+One key still does only one thing in a given app. If F1 is shared by Blender and Krita and you
+add a different F1 rule for Blender alone, Key Remapper asks first, then the new rule takes over
+in Blender and the shared one keeps working in Krita.
 
 The foreground executable is only looked up when at least one app-scoped rule exists, and the
 answer is cached briefly — the hook stays fast.
@@ -731,7 +780,7 @@ Everything is saved to `%APPDATA%\KeyRemapper\key_remap_config.json`:
 
 ```json
 {
-    "version": 8,
+    "version": 9,
     "mappings": [
         {
             "source": "CAPSLOCK",
@@ -788,7 +837,8 @@ Everything is saved to `%APPDATA%\KeyRemapper\key_remap_config.json`:
         "start_on_launch": false,
         "type_text_enabled": true,
         "numpad_ignores_shift": false,
-        "blocks_only": false
+        "blocks_only": false,
+        "key_delay_ms": 0
     }
 }
 ```
@@ -796,7 +846,8 @@ Everything is saved to `%APPDATA%\KeyRemapper\key_remap_config.json`:
 A mapping's `action` is `keys` (send `target`), `text` (type `value` literally), or
 `launch` / `url` (open `value`). `type_text_enabled` is the Settings switch for text rules, and `numpad_ignores_shift`
 the Gaming option for Shift+Numpad. `blocks_only` keeps blocks working and ignores every
-mapping.
+mapping. `key_delay_ms` is the pause between sent keys (0–200, 0 = off). A rule's `app` is one
+executable or several, written `"blender.exe, krita.exe"`.
 Copilot `mode` is one of `disable`, `keys`, `launch`, `url` or `passthrough`.
 Older config files load unchanged — missing fields and sections fall back to defaults.
 
@@ -806,11 +857,12 @@ Older config files load unchanged — missing fields and sections fall back to d
 python -m unittest discover -s tests
 ```
 
-221 tests drive the rule engine directly (no real hooks, no keyboard input needed), covering
+262 tests drive the rule engine directly (no real hooks, no keyboard input needed), covering
 remaps, blocks, per-app scoping, dual-role keys, the pause hotkey, the Copilot chord, the mouse
 hook, app-launching mappings, layout-independent text (including the exact `SendInput`
 events it produces), raw key codes, the key reference, Shift+Numpad correction (replaying event sequences
-recorded from Windows), blocks-only mode, mouse-button targets, the single-instance guard, keyboard layouts (US and Spanish,
+recorded from Windows), blocks-only mode, mouse-button targets, the single-instance guard, rules shared by several apps, text typed as key presses, the key delay (order,
+spacing, and that the hook itself never waits), the Detect dialog's modifier reading, keyboard layouts (US and Spanish,
 from tables read off Windows) and config
 round-tripping — including that configs written by earlier versions still load.
 
@@ -872,6 +924,29 @@ it is hidden reopens the window rather than starting a second copy.
 2. A Store app usually needs `shell:AppsFolder\<app-id>` rather than an `.exe` path
 3. Check `%APPDATA%\KeyRemapper\key_remapper.log` — every launch and every failure is logged
 
+### Type text does nothing in Blender (or a game)
+
+Blender reads raw key presses and ignores typed characters, so a *Type text* rule that works in
+Photoshop, Clip Studio and the browser does nothing there. Shortcut mappings (`f1` → `ctrl+z`)
+are not affected: Blender receives those normally.
+
+Edit the rule, tick **Send as key presses**, and save. To keep the character version for other
+programs, make the key-press rule for `blender.exe` only.
+
+### A mapping works everywhere except one program
+
+A mapping sends all of its keys in the same instant. Some programs read the keyboard in a way
+that can miss part of that, for example seeing `z` instead of `ctrl+z`. (Blender is not one of
+them: it handles instant shortcuts fine. If it is *Type text* that fails, see above.)
+
+**Settings → Delay between sent keys**: try 10–30 ms, click **✔ Apply**, and test again.
+The keys are then sent one by one with that pause between them. *Type text* rules are typed
+one character at a time as well. The pause happens away from the keyboard hook, so typing is
+never held up while keys are being sent.
+
+If it still fails, check that both programs run with the same rights. A program running as
+administrator ignores keys from one that isn't.
+
 ### Keys not being remapped
 
 1. Check that the remapper status shows "ACTIVE"
@@ -899,6 +974,11 @@ it is hidden reopens the window rather than starting a second copy.
   `0x236`) and re-sends non-extended navigation keys as the numpad digits they came from
 - *Type text* rules instead send `KEYEVENTF_UNICODE` packets (`wVk = 0`, the character in
   `wScan`), which bypass the layout entirely; the whole string goes in one `SendInput` call
+- *Send as key presses* looks each character up with `VkKeyScanExW` in the active layout and
+  presses that key with Shift/AltGr, composing accents through the layout's dead keys
+  (`MapVirtualKeyExW`); characters the layout cannot type fall back to Unicode packets
+- With *Delay between sent keys* on, keys go through a queue on a sender thread that sleeps
+  between them, so the hook itself never waits
 - Marks injected events (`dwExtraInfo`) to prevent infinite loops
 - Combinations are matched as (modifier families, main key) signatures
 - Slow actions (launching apps, opening URLs) run on a worker thread — a low-level hook that

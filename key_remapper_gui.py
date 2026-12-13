@@ -74,6 +74,25 @@ def _window_scaling(widget) -> float:
 
 ROW_EVEN, ROW_ODD, ROW_SELECTED = "#363636", "#2b2b2b", "#1a5276"
 
+# Modifier bits in a tkinter event's ``state`` on Windows. Alt is 0x20000.
+# 0x0008 (X11's "Mod1") is *NumLock* on Windows - reading it as Alt tagged
+# every key with alt+ for anyone with NumLock on.
+TK_SHIFT, TK_CONTROL, TK_ALT = 0x0001, 0x0004, 0x20000
+
+
+def apps_label(app: str) -> str:
+    """A rule's apps for the narrow list column: "blender.exe +2" for three."""
+    apps = [a for a in (app or "").split(", ") if a]
+    if not apps:
+        return "all"
+    return apps[0] if len(apps) == 1 else f"{apps[0]} +{len(apps) - 1}"
+
+
+def tk_modifiers(state: int) -> list:
+    """The modifiers held during a tkinter key event, in key-string order."""
+    return [name for bit, name in ((TK_CONTROL, "ctrl"), (TK_ALT, "alt"), (TK_SHIFT, "shift"))
+            if state & bit]
+
 
 def _backup_folder() -> Path:
     """Where Save/Load dialogs start: Documents, never the live settings folder."""
@@ -355,14 +374,9 @@ class KeyCaptureDialog(UiQueueMixin, ctk.CTkToplevel):
             # Just show the modifier key itself
             keys.append(key_name)
         else:
-            # Check modifiers from event state (only for non-modifier keys)
-            if event.state & 0x0004:  # Control
-                keys.append("ctrl")
-            if event.state & 0x0001:  # Shift
-                keys.append("shift")
-            if event.state & 0x20000 or event.state & 0x0008:  # Alt
-                keys.append("alt")
-            # Note: Win key state is unreliable in tkinter, so we detect it from keysym
+            # Modifiers from the event state (only for non-modifier keys).
+            # Win key state is unreliable in tkinter; the hook capture sees it.
+            keys.extend(tk_modifiers(event.state))
 
             # Add the main key
             keys.append(key_name)
@@ -779,9 +793,9 @@ class AddMappingDialog(ctk.CTkToplevel):
         self._build_value_frame()
 
         # App scope
-        self.scope_label = ctk.CTkLabel(body, text="Only in this app (optional):", font=ctk.CTkFont(size=13))
+        self.scope_label = ctk.CTkLabel(body, text="Only in these apps (optional):", font=ctk.CTkFont(size=13))
         self.scope_label.pack(pady=(12, 4))
-        self.app_entry = ctk.CTkEntry(body, width=365, placeholder_text="e.g., game.exe (empty = everywhere)")
+        self.app_entry = ctk.CTkEntry(body, width=365, placeholder_text="empty = everywhere, or blender.exe, krita.exe")
         self.app_entry.pack(pady=2)
 
         # Description
@@ -870,12 +884,21 @@ class AddMappingDialog(ctk.CTkToplevel):
             fg_color=GRAY_BUTTON, hover_color=GRAY_BUTTON_HOVER
         ).pack(side="left")
 
+        # Blender (and others reading raw key presses) ignore characters
+        self.as_keys_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            frame, text="Send as key presses \u2014 for Blender and other programs that\n"
+                        "ignore typed text. Uses your keyboard layout.",
+            variable=self.as_keys_var, font=ctk.CTkFont(size=11)
+        ).pack(pady=(8, 2))
+
         ctk.CTkLabel(
             frame,
             text="Sent as characters, not keys, so switching keyboard layout does not "
                  "change them. Shift doesn't change them either, so add a separate rule "
                  "for the shifted character (e.g. rctrl → .  and  shift+rctrl → ,). "
-                 "Games that read raw keyboard input won't see typed text.",
+                 "Programs that read raw key presses (Blender, many games) don't see "
+                 "typed characters — tick “Send as key presses” for those.",
             font=ctk.CTkFont(size=10), text_color="gray", wraplength=400, justify="left"
         ).pack(pady=(6, 2))
 
@@ -902,7 +925,8 @@ class AddMappingDialog(ctk.CTkToplevel):
         # and give Windows a moment to move it there before typing
         self.try_entry.delete(0, 'end')
         self.try_entry.focus_set()
-        self.after(150, lambda: self.remapper.run_action("text", text))
+        as_keys = bool(self.as_keys_var.get())
+        self.after(150, lambda: self.remapper.run_action("text", text, as_keys=as_keys))
 
     def _build_value_frame(self):
         """A program to launch, or a website to open."""
@@ -1048,6 +1072,7 @@ class AddMappingDialog(ctk.CTkToplevel):
                 entry.insert(0, key_label(existing[field]))
         if action == "text":
             self.text_entry.insert(0, existing.get('value', ''))
+            self.as_keys_var.set(bool(existing.get('as_keys', False)))
         else:
             self.value_entry.insert(0, existing.get('value', ''))
         self.app_entry.insert(0, existing.get('app', ''))
@@ -1180,7 +1205,8 @@ class AddMappingDialog(ctk.CTkToplevel):
             self.remapper.remove_mapping(self.original['source'], self.original.get('app', ''))
 
         if self.remapper.add_mapping(source, target, desc, hold=hold, app=app,
-                                     action=action, value=value):
+                                     action=action, value=value,
+                                     as_keys=action == "text" and bool(self.as_keys_var.get())):
             self.result = (source, target or value, desc)
             self.destroy()
         else:
@@ -1192,6 +1218,7 @@ class AddMappingDialog(ctk.CTkToplevel):
                     hold=self.original.get('hold', ''), app=self.original.get('app', ''),
                     action=self.original.get('action', 'keys'),
                     value=self.original.get('value', ''),
+                    as_keys=self.original.get('as_keys', False),
                 )
             messagebox.showerror(
                 "Error",
@@ -1243,8 +1270,8 @@ class BlockKeyDialog(ctk.CTkToplevel):
         ).pack(side="left", padx=(5, 0))
         
         # App scope
-        ctk.CTkLabel(self, text="Only in this app (optional):", font=ctk.CTkFont(size=13)).pack(pady=(10, 4))
-        self.app_entry = ctk.CTkEntry(self, width=300, placeholder_text="e.g., game.exe (empty = everywhere)")
+        ctk.CTkLabel(self, text="Only in these apps (optional):", font=ctk.CTkFont(size=13)).pack(pady=(10, 4))
+        self.app_entry = ctk.CTkEntry(self, width=300, placeholder_text="empty = everywhere, or blender.exe, krita.exe")
         self.app_entry.pack(pady=2)
 
         # Description
@@ -1297,7 +1324,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
     def __init__(self, start_minimized: bool = False):
         super().__init__()
 
-        self.title("Key Remapper - Gaming Edition")
+        self.title("Key Remapper")
         self.geometry("760x640")
         self.minsize(640, 540)
         self.tray_icon = None
@@ -2025,6 +2052,33 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
         self.timeout_label = ctk.CTkLabel(timeout_frame, text=f"{settings.tap_timeout_ms} ms", width=70)
         self.timeout_label.pack(side="left")
 
+        # --- Delay between sent keys ---
+        ctk.CTkLabel(
+            tab, text="Delay between sent keys", font=ctk.CTkFont(size=13, weight="bold")
+        ).pack(anchor="w", padx=10)
+        ctk.CTkLabel(
+            tab,
+            text="A rule normally sends all its keys at once, and a few programs can miss\n"
+                 "keys that arrive in the same instant. If a mapping works everywhere but\n"
+                 "one program, try 10–30 ms. Typed text is then sent one character at a time.\n"
+                 "(Type text doing nothing in Blender is different: tick “Send as key presses”.)",
+            font=ctk.CTkFont(size=11), text_color="gray", justify="left"
+        ).pack(anchor="w", padx=10, pady=(0, 4))
+
+        delay_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        delay_frame.pack(fill="x", padx=6, pady=(0, 14))
+
+        self.delay_slider = ctk.CTkSlider(
+            delay_frame, from_=0, to=100, number_of_steps=20, width=300,
+            command=self._on_delay_slide
+        )
+        self.delay_slider.set(settings.key_delay_ms)
+        self.delay_slider.pack(side="left", padx=(4, 10))
+
+        self.delay_label = ctk.CTkLabel(delay_frame, text="", width=70)
+        self.delay_label.pack(side="left")
+        self._on_delay_slide(settings.key_delay_ms)
+
         # --- What the remapper does ---
         ctk.CTkLabel(
             tab, text="What Key Remapper does", font=ctk.CTkFont(size=13, weight="bold")
@@ -2185,6 +2239,9 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
     def _on_timeout_slide(self, value):
         self.timeout_label.configure(text=f"{int(value)} ms")
 
+    def _on_delay_slide(self, value):
+        self.delay_label.configure(text=f"{int(value)} ms" if int(value) else "Off")
+
     def _apply_settings(self):
         """Validate and store the global settings"""
         settings = Settings(
@@ -2196,6 +2253,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
             type_text_enabled=bool(self.type_text_var.get()),
             numpad_ignores_shift=bool(self.numpad_var.get()),
             blocks_only=bool(self.blocks_only_var.get()),
+            key_delay_ms=int(self.delay_slider.get()),
         )
 
         if not self.remapper.apply_settings(settings):
@@ -2239,6 +2297,9 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
         self.type_text_var.set(settings.type_text_enabled)
         self.numpad_var.set(settings.numpad_ignores_shift)
         self.blocks_only_var.set(settings.blocks_only)
+        # Sliders snap to 5 ms; a hand-edited 12 shows as 10 until changed
+        self.delay_slider.set(settings.key_delay_ms)
+        self._on_delay_slide(settings.key_delay_ms)
 
     def _reset_all(self):
         """Wipe every rule and setting after confirming"""
@@ -2350,7 +2411,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
                          text_color="gray" if not m['hold'] else None).pack(side="left", padx=5)
 
             # App scope
-            ctk.CTkLabel(row, text=m['app'] or "all", width=90,
+            ctk.CTkLabel(row, text=apps_label(m['app']), width=90,
                          text_color="gray" if not m['app'] else "#5dade2").pack(side="left", padx=5)
 
             # Description
@@ -2399,7 +2460,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
             ctk.CTkLabel(row, text=key_label(b['key']), width=150).pack(side="left", padx=5)
 
             # App scope
-            ctk.CTkLabel(row, text=b['app'] or "all", width=90,
+            ctk.CTkLabel(row, text=apps_label(b['app']), width=90,
                          text_color="gray" if not b['app'] else "#5dade2").pack(side="left", padx=5)
 
             # Description
@@ -2754,7 +2815,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
 
         ctk.CTkLabel(
             about_window,
-            text=f"Gaming Edition - Version {__version__}",
+            text=f"Built by Li Fan - Version {__version__}",
             font=ctk.CTkFont(size=14),
             text_color="gray"
         ).pack(pady=(0, 15))
@@ -2773,12 +2834,13 @@ that ignore ordinary remapping tools.
 A key can:
   • Become any other key or combination
   • Press a mouse button
-  • Type text that ignores your keyboard layout
+  • Type text that ignores your keyboard layout, or
+    type it as key presses for Blender and games
   • Launch a program, app, file or website
   • Send volume, media and browser keys
   • Do nothing at all, so it cannot misfire
   • Do one thing tapped and another held
-  • Behave differently inside one application
+  • Behave differently in the apps you choose
 
 GETTING STARTED
 ───────────────
@@ -2801,7 +2863,7 @@ THE FOUR TABS
   Blocked Keys  disable keys outright
   Copilot Key   repurpose the dedicated Copilot key
   Settings      what it does, pause hotkey, startup,
-                typing, gaming, reset
+                delay, typing, gaming, reset
 
 KEY MAPPINGS
 ────────────
@@ -2847,9 +2909,24 @@ Shift does not change typed text, so give a shifted
 character its own rule, as above. Holding the key
 repeats the text, like any other key.
 
-Two limits: games that read raw keyboard input do not
-see typed text (it is for typing, not gaming), and the
-characters go wherever the keyboard focus is.
+The characters go wherever the keyboard focus is.
+
+SEND AS KEY PRESSES (BLENDER, GAMES)
+───────────────────────────────────
+Blender, many games and some other programs read raw
+key presses and ignore typed characters, so a Type text
+rule seems to do nothing there. Tick "Send as key
+presses" on the rule and it presses the keys that type
+each character on YOUR keyboard layout instead:
+  • "1!" becomes 1, then Shift+1
+  • é on a Spanish keyboard becomes ´ then E
+A character your layout cannot type is still sent as a
+character. This option follows the layout, so switching
+layout can change what comes out.
+
+Modifiers you are holding (Ctrl, Shift…) are let go
+while the text is typed, so letters don't turn into
+shortcuts, and pressed again afterwards.
 
 Settings → "Typing text" pauses every text rule at
 once without deleting them; paused rules show "(off)".
@@ -2933,11 +3010,43 @@ to be run as administrator too (right-click → Run as
 administrator). Some games and anti-cheat systems block
 keyboard hooks entirely, and there this cannot work.
 
+DELAY BETWEEN SENT KEYS
+───────────────────────
+Some programs and games miss keys that arrive all at
+once - a combination or a typed string comes out partly
+or not at all. Settings → "Delay between sent keys"
+waits 5-100 ms after each key a rule sends. Off by
+default; try 10-20 ms. Your own typing is never slowed.
+(Type text doing nothing in Blender is a different
+problem: use "Send as key presses" above.)
+
+HOLDING MODIFIERS WITH A RULE
+─────────────────────────────
+A rule that sends a combination such as ctrl+shift+z
+presses its modifiers together and keeps them down for
+as long as you hold the key. Modifiers you hold
+yourself stay held after the rule lets go, so holding
+Ctrl+Shift and tapping the key again (or another key)
+still includes Ctrl+Shift.
+
+SPANISH AND OTHER NON-US KEYBOARDS
+──────────────────────────────────
+Type the character printed on your key straight into
+any key field - ñ, <, ç, º, ¡, + - and it becomes the
+key that types it on your layout. Keys are shown as
+your keyboard prints them (Ñ, not `). The extra key
+beside Left Shift (< > on Spanish, German and French
+keyboards) is called oem102. 🎯 Detect works too.
+
 PER-APP PROFILES
 ────────────────
-Leave "Only in this app" empty for a global rule, or
-type an executable (game.exe) to scope it. App rules
-beat global ones for the same key.
+Leave "Only in these apps" empty for a global rule, or
+type an executable (game.exe) to scope it. Several apps
+share one rule when separated by commas:
+blender.exe, krita.exe. App rules beat global ones for
+the same key. Adding a rule for an app that another
+rule on the same key already covers moves that app to
+the new rule; the old one keeps its other apps.
 
 DUAL-ROLE KEYS (TAP vs HOLD)
 ────────────────────────────

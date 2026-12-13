@@ -38,6 +38,7 @@ CAPS = int(kr.VirtualKey.VK_CAPITAL)
 ESC = int(kr.VirtualKey.VK_ESCAPE)
 APPS = int(kr.VirtualKey.VK_APPS)
 RALT = int(kr.VirtualKey.VK_RMENU)
+LALT = int(kr.VirtualKey.VK_LMENU)
 KEY_A = 0x41
 KEY_J = 0x4A
 
@@ -294,6 +295,226 @@ class PerAppTests(unittest.TestCase):
         remapper = FakeRemapper()
         remapper.add_mapping('f13', 'a')
         self.assertEqual(remapper._foreground_exe(), '')
+
+
+class SharedAppRuleTests(unittest.TestCase):
+    """One rule scoped to several apps: "blender.exe, krita.exe"."""
+
+    def setUp(self):
+        self.remapper = FakeRemapper()
+        self.foreground = ''
+        self.remapper._foreground_exe = lambda: self.foreground
+
+    def fires_in(self, app, vk=F13):
+        self.foreground = app
+        self.remapper.sent.clear()
+        swallowed = self.remapper.down(vk)
+        self.remapper.up(vk)
+        return self.remapper.sent[0][0] if swallowed and self.remapper.sent else None
+
+    def test_apps_are_normalised_sorted_and_deduplicated(self):
+        normalize = kr.KeyRemapper.normalize_app
+        self.assertEqual(normalize(r'Krita.EXE, "C:\Program Files\Blender\blender.exe"; krita.exe'),
+                         'blender.exe, krita.exe')
+        self.assertEqual(normalize('game.exe'), 'game.exe', "one app is stored as it always was")
+        self.assertEqual(normalize(r'C:\Games\Game.EXE'), 'game.exe')
+        self.assertEqual(normalize(' , ;'), '')
+
+    def test_rule_fires_in_each_of_its_apps_only(self):
+        self.remapper.add_mapping('f13', 'a', app='blender.exe, krita.exe')
+        self.assertEqual(self.fires_in('blender.exe'), KEY_A)
+        self.assertEqual(self.fires_in('krita.exe'), KEY_A)
+        self.assertIsNone(self.fires_in('notepad.exe'))
+
+    def test_shared_rule_beats_a_global_one_in_its_apps(self):
+        self.remapper.add_mapping('f13', 'j')
+        self.remapper.add_mapping('f13', 'a', app='blender.exe, krita.exe')
+        self.assertEqual(self.fires_in('krita.exe'), KEY_A)
+        self.assertEqual(self.fires_in('notepad.exe'), KEY_J)
+
+    def test_app_order_does_not_matter_for_remove_and_toggle(self):
+        self.remapper.add_mapping('f13', 'a', app='blender.exe, krita.exe')
+        self.assertTrue(self.remapper.toggle_mapping('f13', 'Krita.exe,Blender.exe'))
+        self.assertFalse(self.remapper.list_mappings()[0]['enabled'])
+        self.assertTrue(self.remapper.remove_mapping('f13', 'krita.exe, blender.exe'))
+        self.assertEqual(self.remapper.list_mappings(), [])
+
+    def test_overlap_is_reported_as_a_conflict(self):
+        self.remapper.add_mapping('f13', 'a', app='blender.exe, krita.exe')
+        conflict = self.remapper.find_conflict('f13', 'krita.exe, gimp.exe')
+        self.assertIn('in krita.exe', conflict)
+        self.assertNotIn('blender', conflict)
+        self.assertIsNone(self.remapper.find_conflict('f13', 'gimp.exe'))
+        self.assertIsNone(self.remapper.find_conflict('f13'), "a global rule does not clash")
+
+    def test_new_rule_takes_over_the_apps_it_names(self):
+        """Replacing F1 in blender.exe leaves the old rule working in krita.exe."""
+        self.remapper.add_mapping('f13', 'a', app='blender.exe, krita.exe')
+        self.remapper.add_mapping('f13', 'j', app='blender.exe')
+        self.assertEqual(self.fires_in('blender.exe'), KEY_J)
+        self.assertEqual(self.fires_in('krita.exe'), KEY_A)
+        self.assertEqual(sorted(m['app'] for m in self.remapper.list_mappings()),
+                         ['blender.exe', 'krita.exe'])
+
+    def test_a_rule_left_with_no_apps_is_removed(self):
+        self.remapper.add_mapping('f13', 'a', app='krita.exe')
+        self.remapper.add_mapping('f13', 'j', app='blender.exe, krita.exe')
+        self.assertEqual([m['app'] for m in self.remapper.list_mappings()],
+                         ['blender.exe, krita.exe'])
+
+    def test_other_keys_are_never_taken_over(self):
+        self.remapper.add_mapping('f14', 'a', app='blender.exe, krita.exe')
+        self.remapper.add_mapping('f13', 'j', app='blender.exe')
+        self.assertEqual(len(self.remapper.list_mappings()), 2)
+
+    def test_blocks_can_be_shared_too(self):
+        self.remapper.block_key('f13', app='blender.exe, krita.exe')
+        self.foreground = 'krita.exe'
+        self.assertTrue(self.remapper.down(F13))
+        self.foreground = 'notepad.exe'
+        self.assertFalse(self.remapper.down(F13))
+
+
+class HeldModifierTests(unittest.TestCase):
+    """Modifiers the user holds stay held, whatever a rule sends meanwhile."""
+
+    SHIFT, CTRL = int(kr.VirtualKey.VK_SHIFT), int(kr.VirtualKey.VK_CONTROL)
+    RCTRL = int(kr.VirtualKey.VK_RCONTROL)
+
+    def setUp(self):
+        self.remapper = FakeRemapper()
+
+    def test_a_combination_target_stays_down_together_while_held(self):
+        self.remapper.add_mapping('f13', 'ctrl+shift+z')
+        self.remapper.down(F13)
+        self.assertEqual(self.remapper.sent, [(self.SHIFT, 'down'), (self.CTRL, 'down'),
+                                              (0x5A, 'down')])
+        self.remapper.up(F13)
+        self.assertEqual(self.remapper.sent[3:], [(0x5A, 'up'), (self.CTRL, 'up'),
+                                                  (self.SHIFT, 'up')])
+
+    def test_releasing_a_rule_does_not_release_modifiers_still_held(self):
+        """Holding Ctrl+Shift, tapping the trigger: Ctrl+Shift must stay down."""
+        self.remapper.add_mapping('ctrl+shift+f13', 'ctrl+shift+z')
+        self.remapper.down(LCTRL)
+        self.remapper.down(LSHIFT)
+        self.remapper.down(F13)
+        self.remapper.sent.clear()
+        self.remapper.up(F13)
+        self.assertEqual(self.remapper.sent, [(0x5A, 'up')])
+
+    def test_modifiers_let_go_of_meanwhile_are_released(self):
+        self.remapper.add_mapping('ctrl+f13', 'ctrl+shift+z')
+        self.remapper.down(LCTRL)
+        self.remapper.down(F13)
+        self.remapper.sent.clear()
+        self.remapper.up(F13)
+        self.assertEqual(self.remapper.sent, [(0x5A, 'up'), (self.SHIFT, 'up')])
+
+    def test_the_other_side_does_not_keep_a_sent_modifier_down(self):
+        """A held Right Ctrl must not leave the rule's (left) Ctrl stuck."""
+        self.remapper.add_mapping('ctrl+f13', 'ctrl+z')
+        self.remapper.down(self.RCTRL)
+        self.remapper.down(F13)
+        self.remapper.sent.clear()
+        self.remapper.up(F13)
+        self.assertEqual(self.remapper.sent, [(0x5A, 'up'), (self.CTRL, 'up')])
+
+
+class KeyDelayTests(unittest.TestCase):
+    """Settings → delay between sent keys, for programs like Blender."""
+
+    def setUp(self):
+        self.remapper = FakeRemapper()
+        self.sleeps = []
+        self.remapper._sleep = lambda seconds: self.sleeps.append(
+            (seconds, threading.current_thread().name))
+
+    def set_delay(self, ms):
+        self.remapper.apply_settings(kr.Settings(key_delay_ms=ms))
+
+    def test_no_delay_sends_at_once_as_before(self):
+        self.remapper.add_mapping('f13', 'ctrl+a')
+        self.remapper.down(F13)
+        self.assertEqual(self.remapper.sent, [(int(kr.VirtualKey.VK_CONTROL), 'down'), (KEY_A, 'down')])
+        self.assertIsNone(self.remapper._send_thread, "no sender thread without a delay")
+
+    def test_delay_spaces_out_the_keys_in_order(self):
+        self.set_delay(20)
+        ctrl = int(kr.VirtualKey.VK_CONTROL)
+        self.remapper.add_mapping('f13', 'ctrl+a')
+        self.assertTrue(self.remapper.down(F13))
+        self.assertTrue(self.remapper.up(F13))
+        self.remapper.wait_for_sent_keys()
+        self.assertEqual(self.remapper.sent, [(ctrl, 'down'), (KEY_A, 'down'),
+                                              (KEY_A, 'up'), (ctrl, 'up')])
+        self.assertEqual([s for s, _ in self.sleeps], [0.02] * 4)
+
+    def test_the_hook_itself_never_sleeps(self):
+        self.set_delay(20)
+        self.remapper.add_mapping('f13', 'ctrl+a')
+        self.remapper.down(F13)
+        self.remapper.wait_for_sent_keys()
+        self.assertTrue(self.sleeps)
+        self.assertEqual({name for _, name in self.sleeps}, {"KeyRemapperSender"})
+
+    def test_turning_the_delay_off_mid_burst_keeps_the_order(self):
+        """A release must never overtake its own press, whatever the setting does."""
+        gate = threading.Event()
+        self.remapper._sleep = lambda seconds: gate.wait(2)
+        self.set_delay(50)
+        self.remapper.add_mapping('f13', 'ctrl+a')
+        self.remapper.down(F13)          # queued; the sender is held at the gate
+        self.set_delay(0)
+        self.remapper.up(F13)            # must queue behind, not jump ahead
+        gate.set()
+        self.remapper.wait_for_sent_keys()
+        ctrl = int(kr.VirtualKey.VK_CONTROL)
+        self.assertEqual(self.remapper.sent, [(ctrl, 'down'), (KEY_A, 'down'),
+                                              (KEY_A, 'up'), (ctrl, 'up')])
+
+    def test_typed_text_goes_one_character_at_a_time(self):
+        self.set_delay(10)
+        self.remapper.add_mapping('f13', '', action='text', value='xy')
+        self.remapper.down(F13)
+        self.remapper.wait_for_sent_keys()
+        self.assertEqual(self.remapper.typed, ['x', 'y'])
+        self.assertEqual(len(self.sleeps), 2)
+
+    def test_typed_text_without_delay_is_one_burst(self):
+        self.remapper.add_mapping('f13', '', action='text', value='xy')
+        self.remapper.down(F13)
+        self.assertEqual(self.remapper.typed, ['xy'])
+
+    def test_saved_delay_is_kept_in_range(self):
+        self.assertEqual(kr.settings_from_dict({"key_delay_ms": 30}).key_delay_ms, 30)
+        self.assertEqual(kr.settings_from_dict({"key_delay_ms": 5000}).key_delay_ms,
+                         kr.KEY_DELAY_MAX_MS)
+        self.assertEqual(kr.settings_from_dict({"key_delay_ms": -4}).key_delay_ms, 0)
+        self.assertEqual(kr.settings_from_dict({"key_delay_ms": "x"}).key_delay_ms, 0)
+        self.assertEqual(kr.settings_from_dict({}).key_delay_ms, 0, "old configs: no delay")
+
+
+class DetectDialogModifierTests(unittest.TestCase):
+    """The Detect dialog's fallback reads modifiers from tkinter's event state."""
+
+    @classmethod
+    def setUpClass(cls):
+        import key_remapper_gui
+        cls.gui = key_remapper_gui
+
+    def test_numlock_is_not_alt(self):
+        """Tk sets 0x0008 for NumLock on Windows - measured, not assumed."""
+        self.assertEqual(self.gui.tk_modifiers(0x0008), [])
+
+    def test_real_modifiers_are_read(self):
+        self.assertEqual(self.gui.tk_modifiers(0x20000), ['alt'])
+        self.assertEqual(self.gui.tk_modifiers(0x0001 | 0x0004 | 0x0008), ['ctrl', 'shift'])
+
+    def test_app_list_fits_the_column(self):
+        self.assertEqual(self.gui.apps_label(''), 'all')
+        self.assertEqual(self.gui.apps_label('game.exe'), 'game.exe')
+        self.assertEqual(self.gui.apps_label('a.exe, b.exe, c.exe'), 'a.exe +2')
 
 
 class DualRoleTests(unittest.TestCase):
@@ -1175,14 +1396,30 @@ class FakeLayout:
     below were read from the real Windows layouts.
     """
 
-    def __init__(self, keys, chars):
+    def __init__(self, keys, chars, dead=()):
         self.keys = keys
+        self.dead = set(dead)
         self.chars = dict(chars)
         for vk, char in keys.items():
             self.chars.setdefault(char, (vk, 0))
 
-    def char_to_key(self, char):
-        return self.chars.get(char)
+    caps = False
+
+    def char_to_key(self, char, active_only=False):
+        if char in self.chars:
+            return self.chars[char]
+        # Letters, digits and space sit in the same place on both layouts
+        if char.isascii() and char.isalpha():
+            return ord(char.upper()), 1 if char.isupper() else 0
+        if char.isascii() and char.isdigit() or char == ' ':
+            return ord(char), 0
+        return None
+
+    def caps_lock(self):
+        return self.caps
+
+    def is_dead_key(self, vk):
+        return vk in self.dead
 
     def key_to_char(self, vk):
         return self.keys.get(vk)
@@ -1193,14 +1430,16 @@ US_LAYOUT = FakeLayout(
           0xDB: '[', 0xDC: '\\', 0xDD: ']', 0xDE: "'", 0xE2: '\\'},
     # VkKeyScan finds \ on 0xDC first, so the ISO key never claims it
     chars={'\\': (0xDC, 0), '<': (0xBC, 1), '>': (0xBE, 1), '+': (0xBB, 1),
-           '@': (0x32, 1), '?': (0xBF, 1)},
+           '@': (0x32, 1), '?': (0xBF, 1), '!': (0x31, 1)},
 )
 
 SPANISH_LAYOUT = FakeLayout(
     keys={0xBA: '`', 0xBB: '+', 0xBC: ',', 0xBD: '-', 0xBE: '.', 0xBF: 'ç', 0xC0: 'ñ',
           0xDB: "'", 0xDC: 'º', 0xDD: '¡', 0xDE: '´', 0xE2: '<'},
     chars={'/': (0x37, 1), ';': (0xBC, 1), '>': (0xE2, 1), '?': (0xDB, 1), '=': (0x30, 1),
-           '@': (0x32, 6), '€': (0x35, 6), '[': (0xBA, 6), ']': (0xBB, 6), '\\': (0xDC, 6)},
+           '@': (0x32, 6), '€': (0x35, 6), '[': (0xBA, 6), ']': (0xBB, 6), '\\': (0xDC, 6),
+           '¨': (0xDE, 1), '^': (0xBA, 1)},
+    dead={0xBA, 0xDE},          # ` ^ and ´ ¨ wait for a vowel
 )
 
 SHIFT, CTRL, ALT = (int(kr.VirtualKey.VK_SHIFT), int(kr.VirtualKey.VK_CONTROL),
@@ -1387,6 +1626,150 @@ class NoLayoutTests(LayoutTestCase):
         for vk in kr.OEM_KEY_NAMES:
             with self.subTest(vk=hex(vk)):
                 self.assertEqual(kr.layout_key_name(vk), kr.vk_name(vk))
+
+
+class TypeAsKeysTests(LayoutTestCase):
+    """
+    "Type text" with "send as key presses": for Blender, which ignores Unicode
+    characters. Checked live: Blender 5.3 received nothing from a Unicode text
+    rule, and every key of a ctrl+z rule.
+    """
+
+    layout = US_LAYOUT
+
+    def setUp(self):
+        super().setUp()
+        self.layout.caps = False
+        self.addCleanup(setattr, self.layout, 'caps', False)
+
+    def typed_by(self, text):
+        self.remapper.add_mapping('f13', '', action='text', value=text, as_keys=True)
+        self.remapper.down(F13)
+        self.remapper.up(F13)
+        return self.remapper.sent
+
+    @staticmethod
+    def press(vk, *modifiers):
+        return ([(m, 'down') for m in modifiers] + [(vk, 'down'), (vk, 'up')]
+                + [(m, 'up') for m in reversed(modifiers)])
+
+    def test_each_character_is_its_key(self):
+        self.assertEqual(self.typed_by('Hi!'),
+                         self.press(ord('H'), SHIFT) + self.press(ord('I'))
+                         + self.press(ord('1'), SHIFT))
+        self.assertEqual(self.remapper.typed, [], "nothing went as Unicode")
+
+    def test_line_breaks_and_tabs_are_enter_and_tab(self):
+        enter, tab = int(kr.VirtualKey.VK_RETURN), int(kr.VirtualKey.VK_TAB)
+        self.assertEqual(self.typed_by('a\r\n\tb'),
+                         self.press(ord('A')) + self.press(enter) + self.press(tab)
+                         + self.press(ord('B')))
+
+    def test_caps_lock_is_allowed_for(self):
+        self.layout.caps = True
+        self.assertEqual(self.typed_by('aB1'),
+                         self.press(ord('A'), SHIFT) + self.press(ord('B'))
+                         + self.press(ord('1')))
+
+    def test_a_character_the_layout_lacks_goes_as_a_character(self):
+        self.assertEqual(self.typed_by('ж'), [])
+        self.assertEqual(self.remapper.typed, ['ж'])
+
+    def test_held_modifiers_are_let_go_and_pressed_again(self):
+        """A held Ctrl would turn the letters into shortcuts - and the user is
+        still holding it afterwards, for whatever they press next."""
+        self.remapper.add_mapping('ctrl+f13', '', action='text', value='a', as_keys=True)
+        self.remapper.down(LCTRL)
+        self.remapper.down(F13)
+        self.assertEqual(self.remapper.sent,
+                         [(LCTRL, 'up')] + self.press(ord('A')) + [(LCTRL, 'down')])
+        self.remapper.sent.clear()
+        self.assertFalse(self.remapper.up(LCTRL), "the real release goes through untouched")
+        self.assertEqual(self.remapper.sent, [])
+
+    def test_a_restored_alt_gets_a_dummy_key_on_release(self):
+        """Alt pressed and released with nothing between opens the menu bar."""
+        dummy = kr.DUMMY_KEY
+        self.remapper.add_mapping('alt+f13', '', action='text', value='a', as_keys=True)
+        self.remapper.down(LALT)
+        self.remapper.down(F13)
+        self.assertEqual(self.remapper.sent[:3], [(dummy, 'down'), (dummy, 'up'), (LALT, 'up')])
+        self.assertEqual(self.remapper.sent[-1], (LALT, 'down'))
+        self.remapper.sent.clear()
+        self.assertTrue(self.remapper.up(LALT), "swallowed, and sent again after the dummy")
+        self.assertEqual(self.remapper.sent, [(dummy, 'down'), (dummy, 'up'), (LALT, 'up')])
+        self.remapper.sent.clear()
+        self.remapper.down(LALT)
+        self.assertFalse(self.remapper.up(LALT), "only that one release is handled")
+
+    def test_plain_text_rules_are_unchanged(self):
+        self.remapper.add_mapping('f13', '', action='text', value='Hi!')
+        self.remapper.down(F13)
+        self.assertEqual(self.remapper.typed, ['Hi!'])
+        self.assertEqual(self.remapper.sent, [])
+
+    def test_shown_with_a_keyboard_in_the_list(self):
+        self.remapper.add_mapping('f13', '', action='text', value='xy', as_keys=True)
+        self.assertEqual(self.remapper.list_mappings()[0]['display_target'], '⌨ “xy”')
+
+    def test_only_text_rules_can_be_typed_as_keys(self):
+        self.remapper.add_mapping('f13', 'a', as_keys=True)
+        self.assertFalse(self.remapper.list_mappings()[0]['as_keys'])
+
+    def test_saved_and_loaded(self):
+        self.remapper.add_mapping('f13', '', action='text', value='xy', as_keys=True)
+        self.remapper.add_mapping('f14', '', action='text', value='z')
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        self.remapper.save_config(path)
+        loaded = FakeRemapper()
+        self.assertTrue(loaded.load_config(path))
+        self.assertEqual({m['source']: m['as_keys'] for m in loaded.list_mappings()},
+                         {'F13': True, 'F14': False})
+
+    def test_older_configs_type_characters_as_before(self):
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        path.write_text(json.dumps({"version": 8, "mappings": [
+            {"source": "F13", "target": "", "action": "text", "value": "xy"}]}),
+            encoding='utf-8')
+        self.assertTrue(self.remapper.load_config(path))
+        self.assertFalse(self.remapper.list_mappings()[0]['as_keys'])
+
+    def test_with_a_key_delay_each_key_is_spaced(self):
+        self.remapper._sleep = lambda seconds: None
+        self.remapper.apply_settings(kr.Settings(key_delay_ms=10))
+        sent = self.typed_by('ab')
+        self.remapper.wait_for_sent_keys()
+        self.assertEqual(sent, self.press(ord('A')) + self.press(ord('B')))
+
+    def test_accented_letters_use_the_dead_key(self):
+        kr.keyboard_layout = SPANISH_LAYOUT
+        self.assertEqual(self.typed_by('é'), self.press(0xDE) + self.press(ord('E')))
+        self.assertEqual(self.remapper.typed, [])
+
+    def test_shifted_accents_and_capitals(self):
+        kr.keyboard_layout = SPANISH_LAYOUT
+        self.assertEqual(self.typed_by('Ü'),
+                         self.press(0xDE, SHIFT) + self.press(ord('U'), SHIFT))
+
+    def test_caps_lock_flips_the_letter_not_the_accent(self):
+        kr.keyboard_layout = SPANISH_LAYOUT
+        SPANISH_LAYOUT.caps = True
+        self.addCleanup(setattr, SPANISH_LAYOUT, 'caps', False)
+        self.assertEqual(self.typed_by('é'), self.press(0xDE) + self.press(ord('E'), SHIFT))
+
+    def test_a_whole_spanish_word(self):
+        kr.keyboard_layout = SPANISH_LAYOUT
+        self.typed_by('acción')
+        self.assertEqual(self.remapper.typed, [], "every letter went as a key")
+
+    def test_no_dead_key_means_a_character(self):
+        """US has no dead keys: é is sent as a character, never as ´ e."""
+        self.assertEqual(self.typed_by('é'), [])
+        self.assertEqual(self.remapper.typed, ['é'])
+
+    def test_altgr_characters_on_spanish(self):
+        kr.keyboard_layout = SPANISH_LAYOUT
+        self.assertEqual(self.typed_by('@'), self.press(ord('2'), CTRL, ALT))
 
 
 class TestIsolationTests(unittest.TestCase):
@@ -1841,6 +2224,7 @@ class ConfigTests(unittest.TestCase):
         original.add_mapping('ctrl+shift+a', 'f13', 'combo')
         original.add_mapping('f2', 'a', 'disabled one')
         original.toggle_mapping('f2')
+        original.add_mapping('f3', 'ctrl+z', 'shared', app='Krita.exe, blender.exe')
         original.block_key('/', 'no chat', app='game.exe')
         original.block_key('win+d', 'no desktop')
         original.set_copilot(kr.CopilotConfig(
@@ -1850,6 +2234,7 @@ class ConfigTests(unittest.TestCase):
         original.apply_settings(kr.Settings(
             toggle_hotkey='ctrl+alt+f12', tap_timeout_ms=175,
             run_at_startup=True, start_minimized=True, start_on_launch=True,
+            key_delay_ms=20,
         ))
         self.assertTrue(original.save_config(self.path))
 
@@ -1858,8 +2243,10 @@ class ConfigTests(unittest.TestCase):
         # Every mapping field is on disk
         capslock = next(m for m in raw['mappings'] if m['source'] == 'CAPS')
         self.assertEqual(capslock['hold'], 'CTRL')
-        game = next(m for m in raw['mappings'] if m['app'])
+        game = next(m for m in raw['mappings'] if m['source'] == 'F1')
         self.assertEqual(game['app'], 'game.exe', "app names are normalised before saving")
+        shared = next(m for m in raw['mappings'] if m['source'] == 'F3')
+        self.assertEqual(shared['app'], 'blender.exe, krita.exe')
         mouse = next(m for m in raw['mappings'] if m['source'] == 'MOUSE4')
         self.assertEqual(mouse['target'], 'CTRL+C')
         self.assertFalse(next(m for m in raw['mappings'] if m['source'] == 'F2')['enabled'])
@@ -1880,7 +2267,7 @@ class ConfigTests(unittest.TestCase):
             'toggle_hotkey': 'ctrl+alt+f12', 'tap_timeout_ms': 175,
             'run_at_startup': True, 'start_minimized': True, 'start_on_launch': True,
             'type_text_enabled': True, 'numpad_ignores_shift': False,
-            'blocks_only': False,
+            'blocks_only': False, 'key_delay_ms': 20,
         })
 
         # And it all comes back
@@ -1910,7 +2297,7 @@ class ConfigTests(unittest.TestCase):
             {f.name for f in dataclasses.fields(kr.CopilotConfig)},
         )
         mapping_fields = {f.name for f in dataclasses.fields(kr.KeyMapping)}
-        saved_mapping_keys = {'source', 'target', 'action', 'value', 'hold', 'app',
+        saved_mapping_keys = {'source', 'target', 'action', 'value', 'as_keys', 'hold', 'app',
                               'enabled', 'description'}
         self.assertEqual(
             mapping_fields - {'source_keys', 'target_keys', 'hold_keys'},

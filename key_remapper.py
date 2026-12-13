@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import atexit
 import webbrowser
 from dataclasses import dataclass, field
@@ -77,7 +78,7 @@ MOUSEEVENTF_XUP = 0x0100
 DUMMY_KEY = 0xFF
 
 APP_NAME = "KeyRemapper"
-__version__ = "2.8.0"
+__version__ = "2.9.0"
 
 # Where users can find the project and support it
 PROJECT_URL = "https://github.com/linkmodo/key_remapper"
@@ -728,6 +729,8 @@ class KeyboardLayout:
             api.VkKeyScanExW.restype = ctypes.c_short
             api.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
             api.MapVirtualKeyExW.restype = wintypes.UINT
+            api.GetKeyState.argtypes = [ctypes.c_int]
+            api.GetKeyState.restype = ctypes.c_short
             self._user32 = api
         except (AttributeError, OSError):
             logger.debug("Keyboard layout lookups unavailable", exc_info=True)
@@ -747,19 +750,21 @@ class KeyboardLayout:
         count = api.GetKeyboardLayoutList(count, layouts)
         return [hkl for hkl in layouts[:count] if hkl]
 
-    def char_to_key(self, char: str) -> Optional[Tuple[int, int]]:
+    def char_to_key(self, char: str, active_only: bool = False) -> Optional[Tuple[int, int]]:
         """
         The key that types ``char``: (virtual key, shift state), or None.
 
         The active layout is asked first. Failing that, the other installed
         layouts are, so that someone who keeps US and Spanish layouts can
-        write "ñ" while US happens to be active.
+        write "ñ" while US happens to be active. ``active_only`` skips that:
+        a key about to be *typed* must come from the layout that will read it.
         """
         if self._user32 is None or len(char) != 1:
             return None
         try:
             active = self._active()
-            for hkl in [active] + [h for h in self._installed() if h != active]:
+            others = [] if active_only else [h for h in self._installed() if h != active]
+            for hkl in [active] + others:
                 result = self._user32.VkKeyScanExW(char, hkl)
                 vk, state = result & 0xFF, (result >> 8) & 0xFF
                 # -1 is "not on this layout"; states above 7 need keys
@@ -769,6 +774,23 @@ class KeyboardLayout:
         except Exception:
             logger.debug("Could not look up %r in the keyboard layout", char, exc_info=True)
         return None
+
+    def is_dead_key(self, vk: int) -> bool:
+        """Does ``vk`` wait for the next letter (´ then e gives é)?"""
+        if self._user32 is None:
+            return False
+        try:
+            return bool(self._user32.MapVirtualKeyExW(vk, self.MAPVK_VK_TO_CHAR, self._active())
+                        & 0x80000000)
+        except Exception:
+            return False
+
+    def caps_lock(self) -> bool:
+        """Is Caps Lock on? It flips the case of letters typed as keys."""
+        try:
+            return bool(self._user32 and self._user32.GetKeyState(0x14) & 1)
+        except Exception:
+            return False
 
     def key_to_char(self, vk: int) -> Optional[str]:
         """The character ``vk`` types on the active layout without Shift, if any."""
@@ -787,6 +809,35 @@ class KeyboardLayout:
 
 
 keyboard_layout = KeyboardLayout()
+
+
+# Accents as their own characters - what is printed on a dead key
+_SPACING_ACCENTS = {
+    '\u0301': '\u00b4',   # acute      ´  é
+    '\u0300': '`',         # grave      `  è
+    '\u0308': '\u00a8',   # diaeresis  ¨  ü
+    '\u0302': '^',         # circumflex ^  ê
+    '\u0303': '~',         # tilde      ~  ã
+}
+
+
+def dead_key_sequence(layout, char: str) -> Optional[List[Tuple[int, int]]]:
+    """
+    The keys that type an accented letter through a dead key, or None.
+
+    On a Spanish keyboard é has no key of its own: you press ´, then e. So
+    é is split into e and its accent, and if the layout has that accent on a
+    dead key, the answer is [(´ key, shift), (e key, shift)].
+    """
+    decomposed = unicodedata.normalize('NFD', char)
+    if len(decomposed) != 2 or decomposed[1] not in _SPACING_ACCENTS:
+        return None
+    accent = layout.char_to_key(_SPACING_ACCENTS[decomposed[1]], active_only=True)
+    letter = layout.char_to_key(decomposed[0], active_only=True)
+    # Not a dead key: pressing it would type the accent on its own
+    if not accent or not letter or not layout.is_dead_key(accent[0]):
+        return None
+    return [accent, letter]
 
 
 def _key_string_parts(key_string: str) -> List[str]:
@@ -1068,6 +1119,9 @@ class KeyMapping:
     # Executable this rule is limited to, lowercase and without a path
     # ("" = every application)
     app: str = ""
+    # Text rules only: press real keys for each character instead of sending
+    # Unicode characters. Blender, among others, ignores Unicode characters.
+    as_keys: bool = False
 
 
 @dataclass
@@ -1097,6 +1151,13 @@ class Settings:
     # Blocking only: keep every blocked key working and ignore all remapping
     # (mappings and the Copilot key action). The rules are kept, not deleted.
     blocks_only: bool = False
+    # Pause between the keys a rule sends, in milliseconds. 0 sends them all
+    # at once, as always. Some programs - Blender reads raw input - can miss
+    # a modifier sent in the same instant as its key; a few ms fixes that.
+    key_delay_ms: int = 0
+
+
+KEY_DELAY_MAX_MS = 200
 
 
 @dataclass(frozen=True)
@@ -1141,6 +1202,10 @@ class RemapperState:
     shift_faked_up: bool = False
     # navigation vk -> numpad digit, for numpad keys converted on the way down
     numpad_converted: Dict[int, int] = field(default_factory=dict)
+    # Win/Alt keys we let go of and pressed again for the user. Releasing
+    # one of those with nothing in between would pop the Start menu or a
+    # menu bar, so its physical release gets a dummy key first.
+    restored_modifiers: Set[int] = field(default_factory=set)
 
 
 # --- Copilot key ------------------------------------------------------------
@@ -1197,6 +1262,10 @@ def settings_from_dict(data: Optional[Dict]) -> Settings:
         tap_timeout = int(data.get("tap_timeout_ms", defaults.tap_timeout_ms))
     except (TypeError, ValueError):
         tap_timeout = defaults.tap_timeout_ms
+    try:
+        key_delay = int(data.get("key_delay_ms", defaults.key_delay_ms))
+    except (TypeError, ValueError):
+        key_delay = defaults.key_delay_ms
 
     return Settings(
         toggle_hotkey=str(data.get("toggle_hotkey", "")),
@@ -1207,6 +1276,7 @@ def settings_from_dict(data: Optional[Dict]) -> Settings:
         type_text_enabled=bool(data.get("type_text_enabled", True)),
         numpad_ignores_shift=bool(data.get("numpad_ignores_shift", False)),
         blocks_only=bool(data.get("blocks_only", False)),
+        key_delay_ms=max(0, min(KEY_DELAY_MAX_MS, key_delay)),
     )
 
 
@@ -1241,6 +1311,24 @@ def copilot_from_dict(data: Optional[Dict]) -> CopilotConfig:
         value=str(data.get("value", "")),
         description=str(data.get("description", "")),
     )
+
+
+def normalize_app_list(app: str) -> str:
+    """
+    An app filter as stored: lowercase executable names, sorted, joined by
+    ", ". Accepts full paths, quotes, and commas or semicolons between apps.
+    """
+    names = set()
+    for part in re.split(r'[,;\n]', app or ""):
+        part = part.strip().strip('"').strip()
+        if part:
+            names.add(os.path.basename(part).lower())
+    return ", ".join(sorted(names))
+
+
+def app_list(app: str) -> List[str]:
+    """The apps in a stored filter - empty for a rule that applies everywhere."""
+    return [name for name in (app or "").split(", ") if name]
 
 
 class KeyRemapper:
@@ -1294,6 +1382,13 @@ class KeyRemapper:
         self._action_queue: "queue.Queue[Tuple[str, str]]" = queue.Queue()
         self._action_thread: Optional[threading.Thread] = None
 
+        # With a key delay set, sent keys are spaced out by a thread of their
+        # own: sleeping in the hook would freeze all typing, and would not even
+        # help - Windows holds injected keys until the hook returns.
+        self._send_queue: "queue.Queue[Tuple]" = queue.Queue()
+        self._send_thread: Optional[threading.Thread] = None
+        self._sleep = time.sleep
+
         # Notified (from the hook thread) whenever pause state flips
         self.on_pause_changed: Optional[Callable[[bool], None]] = None
 
@@ -1309,19 +1404,25 @@ class KeyRemapper:
 
     def _rebuild_index(self):
         """Rebuild the normalized signature lookup tables. Caller holds the lock."""
+        # A rule for several apps is filed under each of them, so the hook
+        # still finds it with one lookup for the app in front
         self._mapping_index = {}
         for (keys, app), mapping in self.mappings.items():
             try:
-                self._mapping_index[(combo_signature(keys), app)] = mapping
+                signature = combo_signature(keys)
             except ValueError:
                 continue
+            for one_app in app_list(app) or [""]:
+                self._mapping_index[(signature, one_app)] = mapping
 
         self._blocked_index = {}
         for (keys, app), blocked in self.blocked_keys.items():
             try:
-                self._blocked_index[(combo_signature(keys), app)] = blocked
+                signature = combo_signature(keys)
             except ValueError:
                 continue
+            for one_app in app_list(app) or [""]:
+                self._blocked_index[(signature, one_app)] = blocked
 
         self._has_app_rules = any(app for _, app in self.mappings) or \
             any(app for _, app in self.blocked_keys)
@@ -1417,16 +1518,49 @@ class KeyRemapper:
             return f"🌐 {mapping.value}"
         if mapping.action == "text":
             # repr-style quoting keeps a lone space or comma visible
-            return f"✎ “{mapping.value}”"
+            return f"{'⌨' if mapping.as_keys else '✎'} “{mapping.value}”"
         return self.key_text(mapping.target_keys)
 
     @staticmethod
     def normalize_app(app: str) -> str:
-        """Reduce an app filter to a bare lowercase executable name"""
-        app = (app or "").strip().strip('"')
-        if not app:
-            return ""
-        return os.path.basename(app).lower()
+        """
+        Reduce an app filter to bare lowercase executable names.
+
+        Several apps may be given, separated by commas: "Blender.exe,
+        C:\\Apps\\krita.exe" becomes "blender.exe, krita.exe". The result is
+        sorted and de-duplicated, so the same set of apps always reads the
+        same - and a single app is written exactly as it always was.
+        """
+        return normalize_app_list(app)
+
+    def _take_apps(self, rules: Dict, keys: Tuple[int, ...], app: str):
+        """
+        Take ``app``'s apps away from other rules on the same key.
+
+        One key can only do one thing in one app. Adding F1 for blender.exe
+        when another F1 rule covers "blender.exe, krita.exe" leaves that rule
+        with krita.exe - the same replace-on-add that a rule with the exact
+        same scope has always had. A rule left with no apps is removed.
+        Caller holds the lock.
+        """
+        taken = set(app_list(app))
+        if not taken:
+            return
+        signature = combo_signature(keys)
+        for rule_key in list(rules):
+            rule_keys, rule_app = rule_key
+            if rule_key == (keys, app) or combo_signature(rule_keys) != signature:
+                continue
+            apps = app_list(rule_app)
+            remaining = [a for a in apps if a not in taken]
+            if len(remaining) == len(apps):
+                continue
+            rule = rules.pop(rule_key)
+            if remaining:
+                rule.app = ", ".join(remaining)
+                rules[(rule_keys, rule.app)] = rule
+            logger.info("Moved %s in %s to the new rule", self.vk_to_string(rule_keys),
+                        ", ".join(sorted(taken & set(apps))))
 
     def find_conflict(self, source: str, app: str = "", ignore: Tuple = None) -> Optional[str]:
         """
@@ -1440,28 +1574,37 @@ class KeyRemapper:
         except ValueError:
             return None
 
-        app = self.normalize_app(app)
-        scope = f" in {app}" if app else ""
+        apps = set(app_list(self.normalize_app(app)))
+
+        def overlap(rule_app: str) -> Optional[str]:
+            """The scope two rules share, as text - None if they share none"""
+            rule_apps = set(app_list(rule_app))
+            if not apps and not rule_apps:
+                return ""
+            shared = apps & rule_apps
+            return f" in {', '.join(sorted(shared))}" if shared else None
 
         with self._lock:
             for (rule_keys, rule_app), mapping in self.mappings.items():
-                if (rule_keys, rule_app) == ignore:
+                if (rule_keys, rule_app) == ignore or combo_signature(rule_keys) != signature:
                     continue
-                if rule_app == app and combo_signature(rule_keys) == signature:
+                scope = overlap(rule_app)
+                if scope is not None:
                     return (f"{self.key_text(rule_keys)}{scope} is already remapped to "
                             f"{self.target_text(mapping)}")
 
             for (rule_keys, rule_app), _ in self.blocked_keys.items():
-                if (rule_keys, rule_app) == ignore:
+                if (rule_keys, rule_app) == ignore or combo_signature(rule_keys) != signature:
                     continue
-                if rule_app == app and combo_signature(rule_keys) == signature:
+                scope = overlap(rule_app)
+                if scope is not None:
                     return f"{self.key_text(rule_keys)}{scope} is already blocked"
 
         return None
 
     def add_mapping(self, source: str, target: str, description: str = "",
                     hold: str = "", app: str = "",
-                    action: str = "keys", value: str = "") -> bool:
+                    action: str = "keys", value: str = "", as_keys: bool = False) -> bool:
         """
         Add a key mapping.
 
@@ -1472,8 +1615,9 @@ class KeyRemapper:
             description: Optional description
             hold: Optional second role - what the key does when held down
             app: Optional executable this mapping is limited to
-            action: "keys", "launch" (start a program/file) or "url"
+            action: "keys", "text", "launch" (start a program/file) or "url"
             value: The program, file, command or URL, when action is not "keys"
+            as_keys: For "text": type it by pressing keys, not as characters
 
         Returns:
             True if mapping was added successfully
@@ -1522,9 +1666,11 @@ class KeyRemapper:
                 app=app,
                 action=action,
                 value=value,
+                as_keys=bool(as_keys) and action == "text",
             )
 
             with self._lock:
+                self._take_apps(self.mappings, source_keys, app)
                 self.mappings[(source_keys, app)] = mapping
                 self._rebuild_index()
 
@@ -1597,6 +1743,7 @@ class KeyRemapper:
             )
 
             with self._lock:
+                self._take_apps(self.blocked_keys, key_codes, app)
                 self.blocked_keys[(key_codes, app)] = blocked
                 self._rebuild_index()
 
@@ -1687,7 +1834,7 @@ class KeyRemapper:
 
         # A converted numpad key still held down would otherwise stay down
         for digit in self.state.numpad_converted.values():
-            self._send_key(digit, key_up=True)
+            self._inject_key(digit, key_up=True)
         self.state.numpad_converted.clear()
         self.state.shift_faked_up = False
 
@@ -1841,16 +1988,119 @@ class KeyRemapper:
 
         user32.SendInput(len(events), events, ctypes.sizeof(INPUT))
 
+    # --- sending, with or without a key delay ---------------------------
+
+    def _key_delay(self) -> float:
+        """Seconds to wait after each sent key; 0 sends at once."""
+        return max(0, self.settings.key_delay_ms) / 1000
+
+    def _inject_key(self, vk_code: int, key_up: bool = False):
+        """Send one key event - now, or in turn on the sender thread."""
+        if self._use_sender():
+            self._queue_send(("key", vk_code, key_up))
+        else:
+            self._send_key(vk_code, key_up)
+
+    def _inject_text(self, text: str):
+        """Type text - in one go, or one character at a time with a key delay."""
+        if self._use_sender():
+            self._queue_send(("text", text))
+        else:
+            self._send_text(text)
+
+    def _use_sender(self) -> bool:
+        """
+        Queue this send? Yes with a delay set - and also while anything is
+        still queued, so that switching the delay off mid-burst can never let
+        a key's release overtake its press.
+        """
+        if threading.current_thread() is self._send_thread:
+            return False
+        return bool(self._key_delay()) or self._send_queue.unfinished_tasks > 0
+
+    # Characters that are keys of their own rather than something a layout types
+    _TEXT_KEYS = {'\n': int(VirtualKey.VK_RETURN), '\t': int(VirtualKey.VK_TAB)}
+
+    def _type_with_keys(self, text: str):
+        """
+        Type ``text`` by pressing the keys that produce it.
+
+        For programs that ignore Unicode characters (Blender reads raw key
+        presses). Each character becomes the key, plus Shift or AltGr, that
+        types it on the active layout - the layout of the program in front,
+        which is the one that will read the keys. Accented letters go through
+        the layout's dead keys (´ then e), and Caps Lock is allowed for.
+        A character the layout cannot type is sent as a character after all.
+        """
+        caps = keyboard_layout.caps_lock()
+        for char in text.replace('\r\n', '\n'):
+            if char == '\r':
+                continue
+            if char in self._TEXT_KEYS:
+                presses = [(self._TEXT_KEYS[char], 0)]
+            else:
+                typed = keyboard_layout.char_to_key(char, active_only=True)
+                presses = [typed] if typed else dead_key_sequence(keyboard_layout, char)
+            if not presses:
+                self._inject_text(char)
+                continue
+            for index, (vk, state) in enumerate(presses):
+                # Caps Lock already flips the case of the letter (the last
+                # press); a dead accent key before it is not a letter
+                if caps and index == len(presses) - 1 and char.lower() != char.upper():
+                    state ^= 0x01
+                modifiers = [m for bit, m in _SHIFT_STATE_MODIFIERS if state & bit]
+                for modifier in modifiers:
+                    self._inject_key(modifier)
+                self._inject_key(vk)
+                self._inject_key(vk, key_up=True)
+                for modifier in reversed(modifiers):
+                    self._inject_key(modifier, key_up=True)
+
+    def _queue_send(self, item: Tuple):
+        if not (self._send_thread and self._send_thread.is_alive()):
+            self._send_thread = threading.Thread(
+                target=self._send_worker, name="KeyRemapperSender", daemon=True)
+            self._send_thread.start()
+        self._send_queue.put(item)
+
+    def _send_worker(self):
+        """
+        Send queued keys in order, pausing after each one.
+
+        One thread, one queue: a key's release can never overtake its press,
+        and a rule's keys can never interleave with the next rule's.
+        """
+        while True:
+            item = self._send_queue.get()
+            try:
+                delay = self._key_delay()
+                if item[0] == "key":
+                    self._send_key(item[1], key_up=item[2])
+                    self._sleep(delay)
+                elif item[0] == "text":
+                    for char in item[1]:
+                        self._send_text(char)
+                        self._sleep(delay)
+            except Exception:
+                logger.exception("Could not send %r", item)
+            finally:
+                self._send_queue.task_done()
+
+    def wait_for_sent_keys(self):
+        """Block until every queued key has been sent (tests, shutdown)."""
+        self._send_queue.join()
+
     def _send_key_combination(self, vk_codes: Tuple[int, ...], key_up: bool = False):
         """Send a key combination"""
         if key_up:
             # Release in reverse order
             for vk in reversed(vk_codes):
-                self._send_key(vk, key_up=True)
+                self._inject_key(vk, key_up=True)
         else:
             # Press in order
             for vk in vk_codes:
-                self._send_key(vk, key_up=False)
+                self._inject_key(vk, key_up=False)
     
     def _send_dummy_key(self):
         """
@@ -1860,8 +2110,34 @@ class KeyRemapper:
         OS never sees a "real" key in between and pops the Start menu on the Win
         release. Injecting an unassigned key marks the Win press as consumed.
         """
-        self._send_key(DUMMY_KEY, key_up=False)
-        self._send_key(DUMMY_KEY, key_up=True)
+        self._inject_key(DUMMY_KEY, key_up=False)
+        self._inject_key(DUMMY_KEY, key_up=True)
+
+    # Which physical key Windows treats a generic modifier as, when sent
+    _GENERIC_SIDE = {
+        int(VirtualKey.VK_SHIFT): int(VirtualKey.VK_LSHIFT),
+        int(VirtualKey.VK_CONTROL): int(VirtualKey.VK_LCONTROL),
+        int(VirtualKey.VK_MENU): int(VirtualKey.VK_LMENU),
+    }
+
+    def _still_held_removed(self, keys: Tuple[int, ...]) -> Tuple[int, ...]:
+        """
+        ``keys`` without the modifiers the user is still physically holding.
+
+        Releasing a rule's ctrl+shift+z must not release a Ctrl and Shift the
+        user is still holding down - their next key would arrive without them.
+        Only the very same key counts: a held Right Ctrl does not keep the
+        (left) Ctrl a rule pressed, or that one would stay stuck down.
+        """
+        held = self.state.active_modifiers
+        return tuple(vk for vk in keys if self._GENERIC_SIDE.get(vk, vk) not in held)
+
+    def _restore_modifiers(self, modifiers):
+        """Press again the modifiers we let go of while the user holds them."""
+        for vk in modifiers:
+            self._inject_key(vk)
+            if MODIFIER_FAMILY.get(vk) in ('win', 'alt'):
+                self.state.restored_modifiers.add(vk)
 
     def _release_physical_modifiers(self):
         """Virtually release modifiers the user is physically holding.
@@ -1870,7 +2146,7 @@ class KeyRemapper:
         Shift/Win of the original chord leaks into the keys we send.
         """
         for vk in sorted(self.state.active_modifiers):
-            self._send_key(vk, key_up=True)
+            self._inject_key(vk, key_up=True)
 
     def _is_injected(self, kb_struct: KBDLLHOOKSTRUCT) -> bool:
         """Check if the event was injected by us"""
@@ -1965,10 +2241,12 @@ class KeyRemapper:
         self._ensure_action_worker()
         self._action_queue.put((action, value))
 
-    def run_action(self, action: str, value: str):
+    def run_action(self, action: str, value: str, as_keys: bool = False):
         """Run an action right now (used by the Test buttons)."""
-        if action == "text" and value:
-            self._send_text(value)
+        if action == "text" and value and as_keys:
+            self._type_with_keys(value)
+        elif action == "text" and value:
+            self._inject_text(value)
         elif action in ("launch", "url") and value.strip():
             self._queue_action(action, value)
 
@@ -2142,7 +2420,7 @@ class KeyRemapper:
             # The numpad key the user really pressed goes through the rules like
             # any other key; if nothing claims it, it is delivered as itself
             if not self._process_key_event(digit, is_keydown, is_keyup, scan_code):
-                self._send_key(digit, key_up=is_keyup)
+                self._inject_key(digit, key_up=is_keyup)
             return True
 
         return self._process_key_event(vk_code, is_keydown, is_keyup, scan_code)
@@ -2226,12 +2504,17 @@ class KeyRemapper:
         # Release of a key we swallowed on the way down. This runs before the
         # pause check so a key held across a pause still gets its release.
         if is_keyup:
+            if vk_code in self.state.restored_modifiers:
+                self.state.restored_modifiers.discard(vk_code)
+                self._send_dummy_key()
+                self._inject_key(vk_code, key_up=True)
+                return True
             if self._resolve_dual_role(vk_code):
                 return True
             if vk_code in self.state.suppressed_keys:
                 target = self.state.suppressed_keys.pop(vk_code)
                 if target:
-                    self._send_key_combination(target, key_up=True)
+                    self._send_key_combination(self._still_held_removed(target), key_up=True)
                 return True
             return False
 
@@ -2282,7 +2565,19 @@ class KeyRemapper:
                 self.state.suppressed_keys[vk_code] = None
                 if 'win' in families:
                     self._send_dummy_key()
-                self._send_text(mapping.value)
+                if mapping.as_keys:
+                    # Real key presses *are* changed by held modifiers - a held
+                    # Ctrl would turn the text into shortcuts - so let go
+                    # first, and press them again afterwards: the user is
+                    # still holding them for whatever they press next
+                    held = sorted(self.state.active_modifiers)
+                    if 'alt' in families and 'win' not in families:
+                        self._send_dummy_key()     # a bare Alt release opens menus
+                    self._release_physical_modifiers()
+                    self._type_with_keys(mapping.value)
+                    self._restore_modifiers(held)
+                else:
+                    self._inject_text(mapping.value)
                 return True
 
             if mapping.action in ("launch", "url"):
@@ -2484,13 +2779,14 @@ class KeyRemapper:
             copilot = self.copilot
             settings = self.settings
             config = {
-                "version": 8,
+                "version": 9,
                 "mappings": [
                     {
                         "source": self.vk_to_string(m.source_keys),
                         "target": self.vk_to_string(m.target_keys),
                         "action": m.action,
                         "value": m.value,
+                        "as_keys": m.as_keys,
                         "hold": self.vk_to_string(m.hold_keys) if m.hold_keys else "",
                         "app": m.app,
                         "enabled": m.enabled,
@@ -2516,6 +2812,7 @@ class KeyRemapper:
                     "type_text_enabled": settings.type_text_enabled,
                     "numpad_ignores_shift": settings.numpad_ignores_shift,
                     "blocks_only": settings.blocks_only,
+                    "key_delay_ms": settings.key_delay_ms,
                 },
                 "copilot": {
                     "enabled": copilot.enabled,
@@ -2586,7 +2883,8 @@ class KeyRemapper:
                     continue
 
                 if self.add_mapping(source, target, description, hold=hold, app=app,
-                                    action=action, value=value):
+                                    action=action, value=value,
+                                    as_keys=bool(mapping_data.get("as_keys", False))):
                     # Handle enabled state
                     if not mapping_data.get("enabled", True):
                         self.toggle_mapping(source, app)
@@ -2627,6 +2925,7 @@ class KeyRemapper:
                     "target": self.vk_to_string(mapping.target_keys),
                     "action": mapping.action,
                     "value": mapping.value,
+                    "as_keys": mapping.as_keys,
                     "display_target": self.target_text(mapping),
                     "hold": self.vk_to_string(mapping.hold_keys) if mapping.hold_keys else "",
                     "app": mapping.app,
@@ -2953,7 +3252,7 @@ def interactive_menu(remapper: KeyRemapper):
         clear_screen()
         print("=" * 50)
         print(f"       WINDOWS KEY REMAPPER v{__version__}")
-        print("       Gaming Compatible Edition")
+        print("       Built by Li Fan")
         print("=" * 50)
 
         if not remapper.running:

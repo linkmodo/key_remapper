@@ -27,6 +27,7 @@ from key_remapper import (
     KeyRemapper, CONFIG_FILE, CONFIG_DIR, KEY_NAME_TO_VK, VK_TO_KEY_NAME,
     CopilotConfig, DEFAULT_COPILOT_KEY, Settings,
     COMMON_APPS, COMMON_TARGETS, vk_name, SingleInstance, key_reference,
+    from_typed, key_label, layout_key_name,
     MOUSE_TARGET_VKS, NO_SOURCE_VKS, MODIFIER_VKS,
     is_run_at_startup, set_run_at_startup, check_admin, logger,
     __version__, PROJECT_URL, DONATE_URL
@@ -315,7 +316,8 @@ class KeyCaptureDialog(UiQueueMixin, ctk.CTkToplevel):
             self.detected_label.configure(text="Cancelled", text_color="gray")
             return
 
-        self.detected_keys = list(chord.modifiers) + [vk_name(chord.vk)]
+        # Named as this keyboard prints it: the ñ key reads "ñ", not "`"
+        self.detected_keys = list(chord.modifiers) + [layout_key_name(chord.vk)]
         self.hardware_label.configure(text=f"Keyboard reported {chord.hardware_text()}")
         self._refresh_detected()
 
@@ -397,7 +399,13 @@ class KeyCaptureDialog(UiQueueMixin, ctk.CTkToplevel):
             "grave": "grave", "minus": "minus", "equal": "equals",
         }
 
-        return key_map.get(key, key if len(key) == 1 or key.startswith('f') and key[1:].isdigit() else key)
+        if key in key_map:
+            return key_map[key]
+        if len(key) == 1 or (key.startswith('f') and key[1:].isdigit()) or key in KEY_NAME_TO_VK:
+            return key
+        # Keys tkinter names after a character ("ntilde", "less") - on
+        # Windows the keycode is the virtual key, which we can name properly
+        return layout_key_name(event.keycode) if event.keycode else key
 
     def _on_manual_entry(self, event):
         """Handle manual entry of key combination"""
@@ -531,7 +539,8 @@ class KeyReferenceWindow(ctk.CTkToplevel):
             for key in group["keys"]:
                 usable = (not self.picking) or key.get(self.field_kind, True)
                 chip = ctk.CTkButton(
-                    grid, text=key["name"], width=width, height=28,
+                    grid, text=f"{key['name']}  {key['typed']}" if key.get("typed") else key["name"],
+                    width=width, height=28,
                     font=ctk.CTkFont(family="Consolas", size=12),
                     fg_color="#34495e" if usable else "#2c2f33",
                     hover_color=GRAY_BUTTON_HOVER,
@@ -540,7 +549,8 @@ class KeyReferenceWindow(ctk.CTkToplevel):
                     command=lambda k=key: self._on_key(k),
                 )
                 chip.bind("<Enter>", lambda e, k=key, u=usable: self._show_info(k, u), add="+")
-                haystack = " ".join([key["name"], key["label"]] + key["aliases"]).lower()
+                haystack = " ".join([key["name"], key["label"], key.get("typed", "")]
+                                    + key["aliases"]).lower()
                 chips.append((chip, key, haystack))
             self.groups.append((frame, chips, group["title"].lower(), columns))
             self._layout(chips, columns)
@@ -608,6 +618,8 @@ class KeyReferenceWindow(ctk.CTkToplevel):
 
     def _show_info(self, key, usable=True):
         text = f"{key['name']}  —  {key['label']}"
+        if key.get("typed"):
+            text += f"      types “{key['typed']}” on your keyboard"
         if key["aliases"]:
             text += "      also accepted: " + ", ".join(key["aliases"])
         if not usable:
@@ -1029,9 +1041,11 @@ class AddMappingDialog(ctk.CTkToplevel):
         ))
         self._on_action_change()
 
-        self.source_entry.insert(0, existing.get('source', ''))
-        self.target_entry.insert(0, existing.get('target', ''))
-        self.hold_entry.insert(0, existing.get('hold', ''))
+        # As this keyboard prints them; saving reads them back as the same keys
+        for entry, field in ((self.source_entry, 'source'), (self.target_entry, 'target'),
+                             (self.hold_entry, 'hold')):
+            if existing.get(field):
+                entry.insert(0, key_label(existing[field]))
         if action == "text":
             self.text_entry.insert(0, existing.get('value', ''))
         else:
@@ -1116,9 +1130,11 @@ class AddMappingDialog(ctk.CTkToplevel):
 
     def _on_add(self):
         action = self._current_action()
-        source = self.source_entry.get().strip()
-        target = self.target_entry.get().strip() if action == "keys" else ""
-        hold = self.hold_entry.get().strip() if action == "keys" else ""
+        # A symbol typed into a key field means the key that types it on
+        # this keyboard: "/" is Shift+7 on a Spanish layout
+        source = from_typed(self.source_entry.get())
+        target = from_typed(self.target_entry.get()) if action == "keys" else ""
+        hold = from_typed(self.hold_entry.get()) if action == "keys" else ""
         if action == "text":
             # Deliberately not stripped: ", " and a lone space are real text
             value = self.text_entry.get()
@@ -1254,7 +1270,7 @@ class BlockKeyDialog(ctk.CTkToplevel):
             self.key_entry.insert(0, dialog.result)
     
     def _on_block(self):
-        key = self.key_entry.get().strip()
+        key = from_typed(self.key_entry.get())
         desc = self.desc_entry.get().strip()
         app = self.app_entry.get().strip()
 
@@ -1848,6 +1864,8 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
         """Save the Copilot key configuration (takes effect immediately)"""
         mode = self.COPILOT_MODE_LABELS.get(self.copilot_mode_menu.get(), "disable")
         value = self.copilot_value_entry.get().strip()
+        if mode == "keys":
+            value = from_typed(value)
 
         config = CopilotConfig(
             enabled=(mode != "passthrough"),
@@ -2170,7 +2188,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
     def _apply_settings(self):
         """Validate and store the global settings"""
         settings = Settings(
-            toggle_hotkey=self.hotkey_entry.get().strip(),
+            toggle_hotkey=from_typed(self.hotkey_entry.get()),
             tap_timeout_ms=int(self.timeout_slider.get()),
             run_at_startup=bool(self.startup_var.get()),
             start_minimized=bool(self.minimized_var.get()),
@@ -2315,7 +2333,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
             status.pack(side="left", padx=5)
 
             # Source
-            ctk.CTkLabel(row, text=m['source'], width=110).pack(side="left", padx=5)
+            ctk.CTkLabel(row, text=key_label(m['source']), width=110).pack(side="left", padx=5)
 
             # Arrow
             ctk.CTkLabel(row, text="→", width=20).pack(side="left")
@@ -2328,7 +2346,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
             ).pack(side="left", padx=5)
 
             # Hold role
-            ctk.CTkLabel(row, text=m['hold'] or "-", width=70,
+            ctk.CTkLabel(row, text=key_label(m['hold']) if m['hold'] else "-", width=70,
                          text_color="gray" if not m['hold'] else None).pack(side="left", padx=5)
 
             # App scope
@@ -2378,7 +2396,7 @@ class KeyRemapperGUI(UiQueueMixin, ctk.CTk):
             status.pack(side="left", padx=5)
 
             # Key
-            ctk.CTkLabel(row, text=b['key'], width=150).pack(side="left", padx=5)
+            ctk.CTkLabel(row, text=key_label(b['key']), width=150).pack(side="left", padx=5)
 
             # App scope
             ctk.CTkLabel(row, text=b['app'] or "all", width=90,

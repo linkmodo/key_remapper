@@ -77,7 +77,7 @@ MOUSEEVENTF_XUP = 0x0100
 DUMMY_KEY = 0xFF
 
 APP_NAME = "KeyRemapper"
-__version__ = "2.7.0"
+__version__ = "2.8.0"
 
 # Where users can find the project and support it
 PROJECT_URL = "https://github.com/linkmodo/key_remapper"
@@ -219,6 +219,8 @@ class VirtualKey(IntEnum):
     VK_OEM_5 = 0xDC      # \|
     VK_OEM_6 = 0xDD      # ]}
     VK_OEM_7 = 0xDE      # '"
+    VK_OEM_8 = 0xDF      # ` ¬ on UK keyboards, ! § on French - absent on US
+    VK_OEM_102 = 0xE2    # The extra ISO key beside Left Shift: < > (Spanish), \ | (UK)
     # Multimedia / browser keys (common remap targets for the Copilot key)
     VK_BROWSER_BACK = 0xA6
     VK_BROWSER_FORWARD = 0xA7
@@ -307,6 +309,18 @@ KEY_NAME_TO_VK: Dict[str, int] = {
     'backslash': VirtualKey.VK_OEM_5, '\\': VirtualKey.VK_OEM_5,
     'rbracket': VirtualKey.VK_OEM_6, ']': VirtualKey.VK_OEM_6,
     'quote': VirtualKey.VK_OEM_7, "'": VirtualKey.VK_OEM_7,
+    # Keys a US keyboard does not have. Their names are positions, like the
+    # rest of this group; what they type depends on the layout.
+    'oem8': VirtualKey.VK_OEM_8,
+    'oem102': VirtualKey.VK_OEM_102,
+    # Layout-neutral names for the punctuation keys above - the Windows names,
+    # which never suggest a character the key might not type on your layout
+    'oem1': VirtualKey.VK_OEM_1, 'oem2': VirtualKey.VK_OEM_2,
+    'oem3': VirtualKey.VK_OEM_3, 'oem4': VirtualKey.VK_OEM_4,
+    'oem5': VirtualKey.VK_OEM_5, 'oem6': VirtualKey.VK_OEM_6,
+    'oem7': VirtualKey.VK_OEM_7,
+    'oemplus': VirtualKey.VK_OEM_PLUS, 'oemcomma': VirtualKey.VK_OEM_COMMA,
+    'oemminus': VirtualKey.VK_OEM_MINUS, 'oemperiod': VirtualKey.VK_OEM_PERIOD,
     # Context-menu / application key
     'apps': VirtualKey.VK_APPS, 'menu': VirtualKey.VK_APPS,
     # Multimedia
@@ -355,8 +369,17 @@ MOUSE_EVENTS: Dict[int, Tuple[int, int, int]] = {
     int(VirtualKey.VK_XBUTTON2): (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2),
 }
 
-# Reverse mapping
-VK_TO_KEY_NAME: Dict[int, str] = {v: k for k, v in KEY_NAME_TO_VK.items()}
+# The layout-neutral names, by key. Every punctuation key has one.
+OEM_KEY_NAMES: Dict[int, str] = {
+    int(code): name for name, code in KEY_NAME_TO_VK.items()
+    if re.fullmatch(r'oem(\d+|plus|comma|minus|period)', name)
+}
+
+# Reverse mapping. The oemN aliases never replace a key's familiar name, so
+# configs and lists keep writing '/' and ';' exactly as before; only the keys
+# that have no other name (oem8, oem102) are written with theirs.
+VK_TO_KEY_NAME: Dict[int, str] = dict(OEM_KEY_NAMES)
+VK_TO_KEY_NAME.update({v: k for k, v in KEY_NAME_TO_VK.items() if k not in OEM_KEY_NAMES.values()})
 
 # Modifier virtual keys grouped into "families". The low-level hook reports the
 # side-specific code (VK_LSHIFT) while users type the generic name ("shift"), so
@@ -493,12 +516,18 @@ KEY_REFERENCE_GROUPS: List[Tuple[str, str, List[Tuple[str, str]]]] = [
         ("apps", "Menu / context-menu key ▤"), ("printscreen", "Print Screen"),
         ("scrolllock", "Scroll Lock"), ("pause", "Pause / Break"),
     ]),
-    ("Punctuation", "These are key positions: what they type follows your keyboard "
-                    "layout. For a fixed character, use the “Type text” action.", [
+    ("Punctuation", "These names are key positions, named as on a US keyboard. A "
+                    "character after a name is what that key types in your keyboard "
+                    "layout. You can also type a symbol straight into a key field - ñ, <, "
+                    "ç, + - and it becomes whichever key types it on your keyboard. For a "
+                    "fixed character in every layout, use the “Type text” action.", [
         ("period", ". period"), ("comma", ", comma"), ("semicolon", "; semicolon"),
         ("quote", "' quote"), ("slash", "/ slash"), ("backslash", "\\ backslash"),
         ("minus", "- minus"), ("equals", "= equals"), ("grave", "` backtick"),
         ("lbracket", "[ left bracket"), ("rbracket", "] right bracket"),
+        ("oem102", "The extra key beside Left Shift on non-US keyboards: "
+                   "< > on Spanish, German and French, \\ | on UK"),
+        ("oem8", "A key US keyboards lack: ` ¬ on UK, ! § on French"),
     ]),
     ("Numpad", "", [
         *[(f"num{d}", f"Numpad {d}") for d in range(10)],
@@ -538,7 +567,10 @@ def key_reference() -> List[Dict]:
 
     Returns one dict per group - ``title``, ``note`` and ``keys`` - where each
     key has its ``name``, a readable ``label``, any ``aliases`` and whether it
-    may be used as a ``target`` (mouse buttons may not).
+    may be used as a ``target`` (mouse buttons may not). ``typed`` is the
+    character a punctuation key types on the active layout, when its label
+    does not already show it - "ñ" for grave on a Spanish keyboard, nothing
+    for any key on a US one.
     """
     listed = {name for _, _, keys in KEY_REFERENCE_GROUPS for name, _ in keys}
     groups = []
@@ -548,10 +580,12 @@ def key_reference() -> List[Dict]:
             vk = int(KEY_NAME_TO_VK[name])
             aliases = [other for other, code in KEY_NAME_TO_VK.items()
                        if int(code) == vk and other != name and other not in listed]
+            typed = keyboard_layout.key_to_char(vk) if vk in OEM_KEY_NAMES else None
             entries.append({
                 "name": name,
                 "label": label,
                 "aliases": aliases,
+                "typed": typed if typed and typed not in label else "",
                 # Which side of a rule this key may be used on
                 "source": vk not in NO_SOURCE_VKS,
                 "target": True,
@@ -641,6 +675,280 @@ def combo_signature(vk_codes: Tuple[int, ...]) -> Signature:
         raise ValueError("Empty key combination")
 
     return frozenset(families), main
+
+# --- Keyboard layouts ----------------------------------------------------
+#
+# Key names are *positions*. Letters, digits and F-keys sit in the same place
+# on every layout, so their names are safe, but the punctuation keys are not:
+# the key a US keyboard labels ` is the ñ key on a Spanish one, and Spanish
+# (like every ISO keyboard) has an extra key beside Left Shift - < > - that a
+# US keyboard lacks altogether.
+#
+# So a *character* someone types into a key field is looked up in their active
+# layout: "ñ" becomes the key that types ñ, "<" the key that types <, and "@"
+# on a Spanish layout becomes ctrl+alt+2 (AltGr+2). The result is stored as a
+# position, exactly like any other rule, so a saved setup never changes meaning
+# when the layout does. On a US layout every lookup lands on the key the old
+# fixed names already meant, so nothing changes there.
+
+# What VkKeyScanEx's shift state byte asks for, as the modifiers we send.
+# 6 (Ctrl+Alt) is how Windows spells AltGr.
+_SHIFT_STATE_MODIFIERS = (
+    (0x01, int(VirtualKey.VK_SHIFT)),
+    (0x02, int(VirtualKey.VK_CONTROL)),
+    (0x04, int(VirtualKey.VK_MENU)),
+)
+
+
+class KeyboardLayout:
+    """
+    The active keyboard layout, asked through Windows.
+
+    "Active" means the layout of the window in front - the one being typed in,
+    which while someone fills in a key field is our own. Tests replace the
+    module's ``keyboard_layout`` with a fake that knows a fixed layout.
+    """
+
+    MAPVK_VK_TO_CHAR = 2
+
+    def __init__(self):
+        self._user32 = None
+        try:
+            # A private handle, so declaring these signatures cannot affect
+            # any other caller of the shared user32 object
+            api = ctypes.WinDLL('user32')
+            api.GetForegroundWindow.restype = wintypes.HWND
+            api.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+            api.GetWindowThreadProcessId.restype = wintypes.DWORD
+            api.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+            api.GetKeyboardLayout.restype = ctypes.c_void_p
+            api.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+            api.GetKeyboardLayoutList.restype = ctypes.c_int
+            api.VkKeyScanExW.argtypes = [wintypes.WCHAR, ctypes.c_void_p]
+            api.VkKeyScanExW.restype = ctypes.c_short
+            api.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
+            api.MapVirtualKeyExW.restype = wintypes.UINT
+            self._user32 = api
+        except (AttributeError, OSError):
+            logger.debug("Keyboard layout lookups unavailable", exc_info=True)
+
+    def _active(self):
+        api = self._user32
+        hwnd = api.GetForegroundWindow()
+        thread = api.GetWindowThreadProcessId(hwnd, None) if hwnd else 0
+        return api.GetKeyboardLayout(thread) or api.GetKeyboardLayout(0)
+
+    def _installed(self) -> List[int]:
+        api = self._user32
+        count = api.GetKeyboardLayoutList(0, None)
+        if count <= 0:
+            return []
+        layouts = (ctypes.c_void_p * count)()
+        count = api.GetKeyboardLayoutList(count, layouts)
+        return [hkl for hkl in layouts[:count] if hkl]
+
+    def char_to_key(self, char: str) -> Optional[Tuple[int, int]]:
+        """
+        The key that types ``char``: (virtual key, shift state), or None.
+
+        The active layout is asked first. Failing that, the other installed
+        layouts are, so that someone who keeps US and Spanish layouts can
+        write "ñ" while US happens to be active.
+        """
+        if self._user32 is None or len(char) != 1:
+            return None
+        try:
+            active = self._active()
+            for hkl in [active] + [h for h in self._installed() if h != active]:
+                result = self._user32.VkKeyScanExW(char, hkl)
+                vk, state = result & 0xFF, (result >> 8) & 0xFF
+                # -1 is "not on this layout"; states above 7 need keys
+                # (Kana, Hankaku...) that we have no way to send
+                if result != -1 and vk != 0xFF and state <= 0x07:
+                    return vk, state
+        except Exception:
+            logger.debug("Could not look up %r in the keyboard layout", char, exc_info=True)
+        return None
+
+    def key_to_char(self, vk: int) -> Optional[str]:
+        """The character ``vk`` types on the active layout without Shift, if any."""
+        if self._user32 is None:
+            return None
+        try:
+            # The top bit flags a dead key (´ waits for a vowel); the
+            # character is still the one printed on it
+            code = self._user32.MapVirtualKeyExW(vk, self.MAPVK_VK_TO_CHAR, self._active())
+            code &= 0xFFFF
+        except Exception:
+            logger.debug("Could not read key 0x%02X from the keyboard layout", vk, exc_info=True)
+            return None
+        char = chr(code) if code else ""
+        return char.lower() if char.isprintable() and not char.isspace() else None
+
+
+keyboard_layout = KeyboardLayout()
+
+
+def _key_string_parts(key_string: str) -> List[str]:
+    """
+    Split 'ctrl+shift+a' at its +'s. A '+' that is itself the key - 'ctrl++',
+    or just '+' - is the last part: on Spanish and German keyboards + has a
+    key of its own.
+    """
+    text = key_string.lower().strip()
+    if text == '+':
+        return ['+']
+    if text.endswith('++'):
+        return text[:-2].split('+') + ['+']
+    return text.split('+')
+
+
+def _typed_character(part: str) -> bool:
+    """A symbol someone typed, as opposed to a key name, letter or digit."""
+    return len(part) == 1 and not part.isalnum()
+
+
+def parse_key_string(key_string: str) -> Tuple[int, ...]:
+    """
+    Parse a key string like 'ctrl+shift+a' into a tuple of VK codes.
+
+    Names (ctrl, f5, slash, oem102), letters, digits and raw codes (vk0x5D)
+    mean fixed keys. A symbol with no name of its own - ñ, <, ç, º - is looked
+    up in the keyboard layout and becomes whatever types it there, Shift or
+    AltGr included.
+
+    Raises:
+        ValueError: If a key name is not recognized
+    """
+    keys = []
+
+    def add_modifier(vk):
+        # "shift+>" must not press Shift twice
+        if all(MODIFIER_FAMILY.get(k) != MODIFIER_FAMILY[vk] for k in keys):
+            keys.append(vk)
+
+    for part in _key_string_parts(key_string):
+        part = part.strip()
+        if not part:
+            continue
+
+        if part in KEY_NAME_TO_VK:
+            keys.append(KEY_NAME_TO_VK[part])
+            continue
+
+        # Raw code, as produced by vk_name() for keys we have no name for.
+        # Accepts vk0x5D and vk93 alike.
+        match = re.fullmatch(r'vk(0x[0-9a-f]+|\d+)', part)
+        if match:
+            code = int(match.group(1), 0)
+            if not 0 < code <= 0xFF:
+                raise ValueError(f"Key code out of range: '{part}' (use 0x01-0xFF)")
+            keys.append(code)
+            continue
+
+        if len(part) == 1:
+            typed = keyboard_layout.char_to_key(part)
+            if typed:
+                vk, state = typed
+                for bit, modifier in _SHIFT_STATE_MODIFIERS:
+                    if state & bit:
+                        add_modifier(modifier)
+                keys.append(vk)
+                continue
+            raise ValueError(f"'{part}' is not on any keyboard layout installed here. "
+                             "Use 🎯 Detect, or the “Type text” action for a character.")
+
+        raise ValueError(f"Unknown key: '{part}'. Use 'list' command to see available keys.")
+
+    if not keys:
+        raise ValueError("No valid keys specified")
+
+    # Sort modifiers first for consistent ordering
+    modifiers = sorted([k for k in keys if k in MODIFIER_VKS])
+    non_modifiers = [k for k in keys if k not in MODIFIER_VKS]
+
+    return tuple(modifiers + non_modifiers)
+
+
+def layout_key_name(vk: int) -> str:
+    """
+    Name for ``vk`` as someone using the active layout would write it.
+
+    For punctuation keys that is the character the key types - 'ñ' rather
+    than '`' on a Spanish keyboard - but only when typing that character
+    back would give this same key; otherwise its layout-neutral oemN name.
+    Every other key keeps its usual name. On a US layout the answer is
+    always the same as vk_name(), so English setups read as they always have.
+    """
+    if vk not in OEM_KEY_NAMES:
+        return vk_name(vk)
+    char = keyboard_layout.key_to_char(vk)
+    if char:
+        # The character must lead back to this key both ways it can be read:
+        # parsed as stored, and looked up as typed (from_typed). Otherwise a
+        # name shown in a field could save back as a different key.
+        try:
+            if parse_key_string(char) == (vk,) and (
+                    not _typed_character(char) or keyboard_layout.char_to_key(char) == (vk, 0)):
+                return char
+        except ValueError:
+            pass
+        return OEM_KEY_NAMES[vk]
+    return vk_name(vk)
+
+
+def layout_key_string(vk_codes) -> str:
+    """A combination written with layout_key_name, still parseable."""
+    names = [layout_key_name(vk) for vk in vk_codes]
+    # A + key only reads back as the last key ("ctrl++"); anywhere else
+    # the separators would swallow it
+    return '+'.join(OEM_KEY_NAMES[int(VirtualKey.VK_OEM_PLUS)] if n == '+' and i < len(names) - 1
+                    else n for i, n in enumerate(names))
+
+
+def key_label(key_string: str) -> str:
+    """
+    A stored key string as the user's keyboard shows it, for lists and
+    messages: 'CTRL+`' reads 'CTRL+Ñ' on a Spanish layout, and is unchanged on
+    a US one. Display only - rules are still identified by the stored string.
+    """
+    try:
+        return layout_key_string(parse_key_string(key_string)).upper()
+    except ValueError:
+        return key_string
+
+
+def from_typed(key_string: str) -> str:
+    """
+    Rewrite what someone typed into a key field so it means what they meant.
+
+    A symbol like '/' has a fixed meaning for compatibility - the US slash key
+    - but someone on a Spanish keyboard who types "/" means Shift+7, which is
+    what types / for them. Each typed symbol is replaced by the keys that type
+    it on the active layout. Names, letters and digits pass through, and so
+    does everything on a US layout, where the two meanings agree.
+    """
+    parts = [p.strip() for p in _key_string_parts(key_string)]
+    if not any(_typed_character(p) for p in parts):
+        return key_string.strip()
+
+    out: List[str] = []
+    for part in parts:
+        if not part:
+            continue
+        typed = keyboard_layout.char_to_key(part) if _typed_character(part) else None
+        if typed is None:
+            out.append(part)
+            continue
+        vk, state = typed
+        written = {MODIFIER_FAMILY.get(int(KEY_NAME_TO_VK[p])) for p in out if p in KEY_NAME_TO_VK}
+        for bit, modifier in _SHIFT_STATE_MODIFIERS:
+            family = MODIFIER_FAMILY[modifier]
+            if state & bit and family not in written:
+                out.append(family)
+        out.append(layout_key_name(vk))
+    return '+'.join(out)
+
 
 # Extended keys that require the extended flag
 EXTENDED_KEYS = {
@@ -1089,54 +1397,17 @@ class KeyRemapper:
         return self._fg_exe
 
     def parse_key_string(self, key_string: str) -> Tuple[int, ...]:
-        """
-        Parse a key string like 'ctrl+shift+a' into a tuple of VK codes.
-
-        Args:
-            key_string: Key combination string (e.g., 'ctrl+a', 'f1', 'shift+f5')
-
-        Returns:
-            Tuple of virtual key codes
-
-        Raises:
-            ValueError: If key name is not recognized
-        """
-        keys = []
-        parts = key_string.lower().strip().split('+')
-
-        for part in parts:
-            part = part.strip()
-            if not part:
-                continue
-
-            if part in KEY_NAME_TO_VK:
-                keys.append(KEY_NAME_TO_VK[part])
-                continue
-
-            # Raw code, as produced by vk_name() for keys we have no name for.
-            # Accepts vk0x5D and vk93 alike.
-            match = re.fullmatch(r'vk(0x[0-9a-f]+|\d+)', part)
-            if match:
-                code = int(match.group(1), 0)
-                if not 0 < code <= 0xFF:
-                    raise ValueError(f"Key code out of range: '{part}' (use 0x01-0xFF)")
-                keys.append(code)
-                continue
-
-            raise ValueError(f"Unknown key: '{part}'. Use 'list' command to see available keys.")
-
-        if not keys:
-            raise ValueError("No valid keys specified")
-
-        # Sort modifiers first for consistent ordering
-        modifiers = sorted([k for k in keys if k in MODIFIER_VKS])
-        non_modifiers = [k for k in keys if k not in MODIFIER_VKS]
-
-        return tuple(modifiers + non_modifiers)
+        """Parse a key string like 'ctrl+shift+a' - see the module function."""
+        return parse_key_string(key_string)
 
     def vk_to_string(self, vk_codes: Tuple[int, ...]) -> str:
-        """Convert VK codes back to a readable string"""
+        """VK codes as a stored key string - what configs and rule lists use"""
         return '+'.join(vk_name(vk).upper() for vk in vk_codes)
+
+    @staticmethod
+    def key_text(vk_codes: Tuple[int, ...]) -> str:
+        """VK codes as the user's keyboard layout shows them, for messages"""
+        return layout_key_string(vk_codes).upper()
 
     def target_text(self, mapping: KeyMapping) -> str:
         """Readable description of what a mapping does, for lists and warnings."""
@@ -1147,7 +1418,7 @@ class KeyRemapper:
         if mapping.action == "text":
             # repr-style quoting keeps a lone space or comma visible
             return f"✎ “{mapping.value}”"
-        return self.vk_to_string(mapping.target_keys)
+        return self.key_text(mapping.target_keys)
 
     @staticmethod
     def normalize_app(app: str) -> str:
@@ -1177,14 +1448,14 @@ class KeyRemapper:
                 if (rule_keys, rule_app) == ignore:
                     continue
                 if rule_app == app and combo_signature(rule_keys) == signature:
-                    return (f"{self.vk_to_string(rule_keys)}{scope} is already remapped to "
+                    return (f"{self.key_text(rule_keys)}{scope} is already remapped to "
                             f"{self.target_text(mapping)}")
 
             for (rule_keys, rule_app), _ in self.blocked_keys.items():
                 if (rule_keys, rule_app) == ignore:
                     continue
                 if rule_app == app and combo_signature(rule_keys) == signature:
-                    return f"{self.vk_to_string(rule_keys)}{scope} is already blocked"
+                    return f"{self.key_text(rule_keys)}{scope} is already blocked"
 
         return None
 
@@ -2592,6 +2863,14 @@ def print_available_keys():
             print(f"  {', '.join(sorted(available))}")
             print()
 
+    print("Punctuation (key positions; what each types on your keyboard layout):")
+    punctuation = next(g for g in key_reference() if g["title"] == "Punctuation")
+    for key in punctuation["keys"]:
+        typed = f"  - types {key['typed']}" if key["typed"] else ""
+        print(f"  {key['name']:<10} {key['label']}{typed}")
+    print("  Or type the symbol itself (ñ, <, ç, +): it becomes the key that types it.")
+    print()
+
     print("Anything else your keyboard sends:")
     print("  vk0x5D / vk93 - a raw virtual key code, as 🎯 Detect reports it")
     print()
@@ -2723,7 +3002,7 @@ def interactive_menu(remapper: KeyRemapper):
                 print("\nAdd New Mapping")
                 print("-" * 30)
                 print("Format: key or modifier+key (e.g., 'capslock', 'ctrl+a', 'shift+f1')")
-                source = input("Source key(s): ").strip()
+                source = from_typed(input("Source key(s): "))
                 if not source:
                     continue
 
@@ -2735,10 +3014,10 @@ def interactive_menu(remapper: KeyRemapper):
 
                 target = value = hold = ""
                 if action == 'keys':
-                    target = input("Target key(s): ").strip()
+                    target = from_typed(input("Target key(s): "))
                     if not target:
                         continue
-                    hold = input("When held instead (optional, single keys only): ").strip()
+                    hold = from_typed(input("When held instead (optional, single keys only): "))
                 elif action == 'text':
                     # Not stripped: a trailing space or ", " is intentional
                     value = input("Text to type (exactly as entered): ")
@@ -2786,10 +3065,10 @@ def interactive_menu(remapper: KeyRemapper):
                     for i, m in enumerate(mappings, 1):
                         status = "✓" if m['enabled'] else "✗"
                         scope = f" [{m['app']}]" if m['app'] else ""
-                        print(f"  {i}. [{status}] {m['source']} -> "
+                        print(f"  {i}. [{status}] {key_label(m['source'])} -> "
                               f"{m['display_target']}{scope}")
 
-                    source = input("\nEnter source key to remove (or 'cancel'): ").strip()
+                    source = from_typed(input("\nEnter source key to remove (or 'cancel'): "))
                     if source.lower() != 'cancel':
                         app = input("Which app (blank for the global rule): ").strip()
                         if remapper.remove_mapping(source, app):
@@ -2815,13 +3094,13 @@ def interactive_menu(remapper: KeyRemapper):
                         if m['app']:
                             extras.append(f"only in {m['app']}")
                         suffix = f" ({', '.join(extras)})" if extras else ""
-                        print(f"  {m['source']} -> {m['display_target']}{suffix} [{status}]")
+                        print(f"  {key_label(m['source'])} -> {m['display_target']}{suffix} [{status}]")
                         if m['description']:
                             print(f"    Description: {m['description']}")
                 input("\nPress Enter to continue...")
                 
             elif choice == '4':
-                source = input("Enter source key to toggle: ").strip()
+                source = from_typed(input("Enter source key to toggle: "))
                 app = input("Which app (blank for the global rule): ").strip()
                 if remapper.toggle_mapping(source, app):
                     print("✓ Mapping toggled!")
@@ -2836,7 +3115,7 @@ def interactive_menu(remapper: KeyRemapper):
                 print("-" * 30)
                 print("This will completely disable a key - useful for gaming.")
                 print("Format: key or modifier+key (e.g., '/', 'ctrl+/', 'f1')")
-                key = input("Key to block: ").strip()
+                key = from_typed(input("Key to block: "))
                 if not key:
                     continue
                 app = input("Only in this app (optional, e.g. game.exe): ").strip()
@@ -2858,9 +3137,9 @@ def interactive_menu(remapper: KeyRemapper):
                     for i, b in enumerate(blocked, 1):
                         status = "✓" if b['enabled'] else "✗"
                         scope = f" [{b['app']}]" if b['app'] else ""
-                        print(f"  {i}. [{status}] {b['key']}{scope} - {b['description']}")
+                        print(f"  {i}. [{status}] {key_label(b['key'])}{scope} - {b['description']}")
 
-                    key = input("\nEnter key to unblock (or 'cancel'): ").strip()
+                    key = from_typed(input("\nEnter key to unblock (or 'cancel'): "))
                     if key.lower() != 'cancel':
                         app = input("Which app (blank for the global rule): ").strip()
                         if remapper.unblock_key(key, app):
@@ -2880,13 +3159,13 @@ def interactive_menu(remapper: KeyRemapper):
                 else:
                     for b in blocked:
                         status = "ENABLED" if b['enabled'] else "DISABLED"
-                        print(f"  {b['key']} [{status}]")
+                        print(f"  {key_label(b['key'])} [{status}]")
                         if b['description']:
                             print(f"    Description: {b['description']}")
                 input("\nPress Enter to continue...")
                 
             elif choice == '8':
-                key = input("Enter blocked key to toggle: ").strip()
+                key = from_typed(input("Enter blocked key to toggle: "))
                 app = input("Which app (blank for the global rule): ").strip()
                 if remapper.toggle_blocked_key(key, app):
                     print("✓ Blocked key toggled!")
